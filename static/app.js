@@ -1049,44 +1049,39 @@ function scratchField(label, options, current, onPick, extraClass, title) {
 }
 
 function makeConditionTools(input) {
-  input.hidden = true;
-  input.tabIndex = -1;
-  input.setAttribute('aria-hidden', 'true');
+  input.hidden = false;
+  input.removeAttribute('aria-hidden');
+  input.removeAttribute('tabindex');
+  input.classList.add('condition-raw');
   const panel = el('div', { class: 'condition-builder' });
   const wrapper = el('div', { class: 'condition-tools condition-editor' }, input, panel);
   const newVariableRow = () => ({ type: 'variable', key: '', op: '==', value: '', negate: false, join: '&&' });
   const parsed = parseConditionForBuilder(input.value);
   let rows = parsed.rows;
   let loadError = parsed.error;
-  let previewOutput = null;
+  let textError = '';
+  let syncingInput = false;
   let validationOutput = null;
-
-  const refreshPreview = () => {
-    if (!previewOutput) return;
-    try {
-      previewOutput.textContent = conditionBuilderExpression(rows) || '（无条件）';
-      if (validationOutput) validationOutput.textContent = '';
-    } catch (error) {
-      previewOutput.textContent = '条件尚未填写完整';
-      if (validationOutput) validationOutput.textContent = error.message;
-    }
-  };
 
   const syncFromRows = () => {
     let expression;
     try {
       expression = conditionBuilderExpression(rows);
     } catch (error) {
-      if (previewOutput) previewOutput.textContent = '条件尚未填写完整';
       if (validationOutput) validationOutput.textContent = error.message;
       return false;
     }
     if (validationOutput) validationOutput.textContent = '';
-    if (previewOutput) previewOutput.textContent = expression || '（无条件）';
     loadError = '';
+    textError = '';
     if (input.value !== expression) {
       input.value = expression;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      syncingInput = true;
+      try {
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      } finally {
+        syncingInput = false;
+      }
     }
     return true;
   };
@@ -1186,9 +1181,34 @@ function makeConditionTools(input) {
         );
         row.append(negField);
       }
+      const groupToggle = el('button', {
+        class: 'mini-btn scratch-group-toggle',
+        type: 'button',
+        title: item.type === 'group' ? '取消分组（展开括号）' : '将这个条件放入分组（加括号）',
+        'aria-label': item.type === 'group' ? '取消分组' : '分组',
+      }, item.type === 'group' ? '拆组' : '分组');
+      groupToggle.addEventListener('click', () => {
+        if (item.type === 'group') {
+          const inner = Array.isArray(item.rows) ? item.rows : [];
+          if (!inner.length) {
+            list.splice(index, 1);
+          } else {
+            inner[0].join = item.join || inner[0].join || '&&';
+            list.splice(index, 1, ...inner);
+          }
+        } else {
+          list.splice(index, 1, {
+            type: 'group',
+            rows: [item],
+            join: item.join || '&&',
+          });
+        }
+        syncFromRows();
+        renderBuilder();
+      });
       const remove = el('button', { class: 'mini-btn scratch-remove', type: 'button', title: '删除条件' }, '✕');
       remove.addEventListener('click', () => { list.splice(index, 1); syncFromRows(); renderBuilder(); });
-      row.append(remove);
+      row.append(groupToggle, remove);
       container.append(row);
     });
   };
@@ -1197,7 +1217,8 @@ function makeConditionTools(input) {
     closeScratchMenu();
     panel.textContent = '';
     panel.dataset.depth = '0';
-    if (loadError) panel.append(el('div', { class: 'condition-builder-warning' }, loadError));
+    const warning = loadError || textError;
+    if (warning) panel.append(el('div', { class: 'condition-builder-warning' }, warning));
     const controls = el('div', { class: 'condition-builder-actions' });
     const addRule = el('button', { class: 'btn small', type: 'button', title: '添加条件规则', 'aria-label': '添加条件规则' }, '＋');
     addRule.addEventListener('click', () => {
@@ -1209,6 +1230,7 @@ function makeConditionTools(input) {
     reset.addEventListener('click', () => {
       rows = [];
       loadError = '';
+      textError = '';
       syncFromRows();
       renderBuilder();
     });
@@ -1219,14 +1241,20 @@ function makeConditionTools(input) {
     renderRows(rows, panel, 0);
 
     const footer = el('div', { class: 'condition-builder-footer' });
-    const preview = el('code', { class: 'condition-builder-preview' });
     const error = el('span', { class: 'condition-builder-error' });
-    previewOutput = preview;
     validationOutput = error;
-    refreshPreview();
-    footer.append(preview, error);
+    footer.append(error);
     panel.append(footer);
   };
+
+  input.addEventListener('input', () => {
+    if (syncingInput) return;
+    const next = parseConditionForBuilder(input.value);
+    loadError = '';
+    textError = next.error;
+    rows = next.rows;
+    renderBuilder();
+  });
 
   renderBuilder();
   return wrapper;
@@ -4546,7 +4574,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
         align.addEventListener('change', () => commit([name, align.value]));
         controls.append(align);
       } else if (name === 'cls' || name === 'fbk') {
-        controls.append(el('span', { class: 'muted small' }, name === 'cls' ? '清除当前剧情画面' : '触发时间回溯效果'));
+        // 无参数函数：不显示参数控件
       } else if (name === 'sgm') {
         const kind = opts([
           { value: '1', label: '小游戏 1' }, { value: '2', label: '卡牌对战' },
@@ -4602,6 +4630,9 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
           inline.addEventListener('keydown', (e) => {
             e.stopPropagation();
             if (e.key === 'Escape') {
+              e.preventDefault();
+              finishInline(true);
+            } else if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey) {
               e.preventDefault();
               finishInline(true);
             } else if (e.key === 'Enter' && !e.isComposing && e.target && e.target.tagName === 'INPUT') {
@@ -6134,7 +6165,7 @@ function openHelpModal() {
       ['#(doc,…)', '弹出文档'],
       ['#(get,id)', '获得道具'],
       ['#(msc,N)', '切换背景音乐（0 = 停止）'],
-      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 或正文里手动输入 # 都会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。选项目标节点支持搜索 id 或正文；条件只保留 Scratch 式图形化编程：变量比较 / 道具持有 / 条件分组、满足 / 不满足、且 / 或，变量名和道具编号都可搜索选择，修改即时生效'],
+      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 或正文里手动输入 # 都会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。选项目标节点支持搜索 id 或正文；条件文字表达式在图形编辑上方并双向同步，图形编辑采用 Scratch 式拼接：变量比较 / 道具持有 / 条件分组、满足 / 不满足、且 / 或，变量名和道具编号都可搜索选择，「分组 / 拆组」可手动加括号或展开分组，修改即时生效；函数界面按退格关闭，无参数函数不显示参数区'],
       ['parameter', '单独的 parameter 块会被替换成节点 parameter 变量值'],
     ]),
     card('整段输入 / 自动分行', [

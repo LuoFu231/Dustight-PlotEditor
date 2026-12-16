@@ -1434,6 +1434,7 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .directive-card-controls .directive-value { width: 64px; height: var(--vs-h-sm); padding: 0 4px; font: 11.5px var(--vs-input-font); }
 .directive-card-controls .directive-color { width: 30px; height: var(--vs-h-sm); padding: 2px; border: 1px solid var(--vs-border-2); border-radius: var(--vs-radius-sm); background: var(--vs-bg-input); }
 .dir-inline-done { color: var(--vs-success); }
+.dir-inline-controls:empty { display: none; }
 .directive-remove { color: var(--vs-text-3); }
 
 .choice-row {
@@ -1475,9 +1476,10 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .effect-row .e-del { padding: 0 4px; height: var(--vs-h-sm); }
 .effect-row.is-get { grid-template-columns: 62px minmax(0, 1fr) 22px; }
 .effect-condition { display: flex; align-items: center; min-width: 0; padding: 3px 2px 6px; border-bottom: 1px solid var(--vs-border); }
-.effect-condition input { flex: 1; min-width: 0; font-family: var(--vs-input-font); font-size: 11.5px; }
+.effect-condition input { flex: 0 0 auto; width: 100%; min-width: 0; font-family: var(--vs-input-font); font-size: 11.5px; }
 .condition-tools { display: flex; flex-direction: column; align-items: stretch; gap: 5px; min-width: 0; }
 .condition-editor > input[hidden] { display: none !important; }
+.condition-editor > input.condition-raw { width: 100%; min-width: 0; }
 .condition-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .condition-line > input { flex: 1; min-width: 0; }
 .condition-builder-toggle { flex: 0 0 auto; white-space: nowrap; }
@@ -1508,7 +1510,8 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .scratch-var { width: 120px; }
 .scratch-value { width: 78px; }
 .scratch-item { width: 150px; }
-.scratch-remove { flex: 0 0 auto; }
+.scratch-remove, .scratch-group-toggle { flex: 0 0 auto; }
+.scratch-group-toggle { padding: 0 5px; font-size: 10px; }
 .scratch-menu { position: fixed; z-index: 180; display: flex; flex-direction: column; min-width: 88px; padding: 4px; border: 1px solid var(--vs-border-2); border-radius: var(--vs-radius-overlay); background: var(--vs-bg-elevated); box-shadow: var(--vs-shadow); }
 .scratch-menu-item { display: flex; align-items: center; height: var(--vs-h-sm); padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: var(--vs-text); font: 11.5px var(--vs-input-font); text-align: left; cursor: pointer; }
 .scratch-menu-item:hover { background: var(--vs-bg-hover); }
