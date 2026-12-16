@@ -24,12 +24,17 @@
         <button id="btnSave" class="btn primary icon-btn" title="保存剧情、道具与音乐 (Ctrl+S)" aria-label="保存"><span class="css-icon icon-save"></span></button>
         <span class="vs-toolbar__sep" aria-hidden="true"></span>
         <button id="btnPreview" class="btn ghost icon-btn" title="预览节点（模拟游戏内播放）" aria-label="预览节点"><span class="css-icon icon-preview"></span></button>
-        <button id="btnImport" class="btn ghost icon-btn" title="导入 plot.json" aria-label="导入 plot.json"><span class="css-icon icon-import"></span></button>
-        <button id="btnExport" class="btn ghost icon-btn" title="导出 plot.json" aria-label="导出 plot.json"><span class="css-icon icon-export"></span></button>
-        <span class="vs-toolbar__sep" aria-hidden="true"></span>
-        <button id="btnRefresh" class="btn ghost icon-btn" title="从磁盘重新加载" aria-label="从磁盘重新加载"><span class="css-icon icon-refresh"></span></button>
-        <button id="btnTheme" class="btn ghost icon-btn" title="切换为浅色主题" aria-label="切换主题"><span class="css-icon icon-theme"></span></button>
-        <button id="btnHelp" class="btn ghost icon-btn" title="快捷键与格式说明 (F1)" aria-label="帮助"><span class="css-icon icon-help"></span></button>
+        <div class="menu-wrap top-more-wrap">
+          <button id="btnTopMore" class="btn ghost icon-btn" title="更多操作" aria-label="更多操作" aria-haspopup="true" aria-expanded="false">⋯</button>
+          <div id="topMoreMenu" class="popover-menu hidden" role="menu">
+            <button id="btnImport" class="menu-item" role="menuitem"><span class="mi-icon">⇥</span>导入 plot.json</button>
+            <button id="btnExport" class="menu-item" role="menuitem"><span class="mi-icon">⇤</span>导出 plot.json</button>
+            <div class="menu-sep"></div>
+            <button id="btnRefresh" class="menu-item" role="menuitem"><span class="mi-icon">↻</span>从磁盘重新加载</button>
+            <button id="btnTheme" class="menu-item" role="menuitem"><span class="mi-icon">◐</span>切换主题</button>
+            <button id="btnHelp" class="menu-item" role="menuitem"><span class="mi-icon">?</span>快捷键与格式<kbd>F1</kbd></button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="top-actions">
@@ -117,7 +122,7 @@
         </div>
         <canvas id="minimap" title="小地图（点击可跳转）"></canvas>
         <div id="findBox" class="find-box hidden">
-          <input id="findInput" type="text" placeholder="搜索节点 id / 正文 / 选项…" autocomplete="off">
+          <input id="findInput" type="text" placeholder="搜索节点 id / 正文 / 选项…" autocomplete="off" data-native-undo>
           <div id="findResults" class="find-results"></div>
         </div>
         </div>
@@ -141,7 +146,7 @@
           </div>
           <div class="field">
             <label>筛选</label>
-            <input id="tokenFilter" type="text" placeholder="节点 id / 正文关键字">
+            <input id="tokenFilter" type="text" placeholder="节点 id / 正文关键字" data-native-undo>
           </div>
           <div class="field">
             <label>位置</label>
@@ -181,7 +186,7 @@
             <p class="muted small">自动汇总 effects 里的赋值、conditions 里的引用，以及游戏 C++ 逻辑写入的内置变量。</p>
           </div>
           <div class="field">
-            <input id="varFilter" type="text" placeholder="搜索变量名 / 说明">
+            <input id="varFilter" type="text" placeholder="搜索变量名 / 说明" data-native-undo>
           </div>
           <div class="var-stats" id="varStats"></div>
           <div class="var-list" id="varList"></div>
@@ -208,7 +213,7 @@
             <h2>道具表 <span id="itemCount" class="pill">0</span></h2>
             <p class="muted small">编辑 assets/data/items.json；道具编号会被剧情指令、效果与条件引用。</p>
           </div>
-          <div class="field"><input id="itemFilter" type="text" placeholder="筛选编号 / 名称 / 类型"></div>
+          <div class="field"><input id="itemFilter" type="text" placeholder="筛选编号 / 名称 / 类型" data-native-undo></div>
           <div class="row gap wrap item-toolbar">
             <button id="btnItemAdd" class="btn primary small" title="新增道具" aria-label="新增道具">＋</button>
             <button id="btnItemSave" class="btn small">保存</button>
@@ -240,7 +245,7 @@
             <h2>曲目表 <span id="musicCount" class="pill">0</span></h2>
             <p class="muted small">编辑 assets/data/music.json；剧情中使用 #(msc,编号) 切换，0 表示停止。</p>
           </div>
-          <div class="field"><input id="musicFilter" type="text" placeholder="筛选编号 / 名称 / 文件路径"></div>
+          <div class="field"><input id="musicFilter" type="text" placeholder="筛选编号 / 名称 / 文件路径" data-native-undo></div>
           <div class="row gap wrap item-toolbar">
             <button id="btnMusicAdd" class="btn primary small" title="新增曲目" aria-label="新增曲目">＋</button>
             <button id="btnMusicSave" class="btn small">保存</button>

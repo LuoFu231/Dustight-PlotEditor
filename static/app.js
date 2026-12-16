@@ -99,6 +99,9 @@ const state = {
   historyTime: 0,
   historySeq: 0,
   savedHistoryIndex: -1,
+  savedPlotJson: '',
+  savedItemsJson: '',
+  savedMusicJson: '',
   dock: null,
   panelZoom: {},
   rowOpen: new Set(),
@@ -162,6 +165,163 @@ function opts(values, selected, placeholder) {
   return select;
 }
 
+function cssEscape(value) {
+  const text = String(value || '');
+  if (window.CSS && typeof CSS.escape === 'function') return CSS.escape(text);
+  return text.replace(/[^A-Za-z0-9_-]/g, ch => `\\${ch}`);
+}
+
+function selectorForElement(node) {
+  if (!node || node.nodeType !== 1) return '';
+  if (node.id) return `#${cssEscape(node.id)}`;
+  const parts = [];
+  let cur = node;
+  while (cur && cur.nodeType === 1 && cur !== document.body) {
+    if (cur.id) {
+      parts.unshift(`#${cssEscape(cur.id)}`);
+      break;
+    }
+    let part = cur.tagName.toLowerCase();
+    if (cur.classList && cur.classList.length) {
+      part += '.' + Array.from(cur.classList).map(cssEscape).join('.');
+    }
+    const parent = cur.parentElement;
+    if (parent) {
+      let index = 1;
+      let sibling = cur;
+      while ((sibling = sibling.previousElementSibling)) {
+        if (sibling.tagName === cur.tagName) index++;
+      }
+      part += `:nth-of-type(${index})`;
+    }
+    parts.unshift(part);
+    cur = parent;
+  }
+  return parts.join(' > ');
+}
+
+let lastRichSelection = null;
+let richSelectionTrackerBound = false;
+
+function ensureRichSelectionTracker() {
+  if (richSelectionTrackerBound) return;
+  richSelectionTrackerBound = true;
+  document.addEventListener('selectionchange', () => {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    const startNode = range.startContainer;
+    const startEl = startNode.nodeType === 1 ? startNode : startNode.parentElement;
+    const editor = startEl && startEl.closest ? startEl.closest('.rich-editor') : null;
+    if (!editor || !editor.contains(range.endContainer)) return;
+    lastRichSelection = { editor, range: range.cloneRange() };
+  });
+}
+
+function getRichSelectionOffsets(editor) {
+  if (!editor) return null;
+  ensureRichSelectionTracker();
+  const ranges = [];
+  const sel = window.getSelection();
+  if (sel && sel.rangeCount) {
+    const current = sel.getRangeAt(0);
+    if (editor.contains(current.startContainer) && editor.contains(current.endContainer)) {
+      ranges.push(current);
+    }
+  }
+  if (!ranges.length && lastRichSelection && lastRichSelection.editor === editor && editor.isConnected) {
+    const saved = lastRichSelection.range;
+    if (editor.contains(saved.startContainer) && editor.contains(saved.endContainer)) ranges.push(saved);
+  }
+  if (!ranges.length) return null;
+  const range = ranges[0];
+  const beforeStart = document.createRange();
+  beforeStart.selectNodeContents(editor);
+  beforeStart.setEnd(range.startContainer, range.startOffset);
+  const beforeEnd = document.createRange();
+  beforeEnd.selectNodeContents(editor);
+  beforeEnd.setEnd(range.endContainer, range.endOffset);
+  const start = serializeRichFragment(beforeStart.cloneContents()).length;
+  const end = serializeRichFragment(beforeEnd.cloneContents()).length;
+  return { start: Math.min(start, end), end: Math.max(start, end) };
+}
+
+function captureEditorFocus() {
+  const active = document.activeElement;
+  if (!active || active === document.body) return null;
+  if (!active.matches || !active.matches('input, textarea, select, [contenteditable="true"], .vs-select-trigger')) return null;
+  if (active.closest && active.closest('.modal-backdrop')) return null;
+  const selector = selectorForElement(active);
+  if (!selector) return null;
+  let start = null;
+  let end = null;
+  let direction = 'none';
+  let richStart = null;
+  let richEnd = null;
+  try {
+    if (typeof active.selectionStart === 'number') {
+      start = active.selectionStart;
+      end = active.selectionEnd;
+      direction = active.selectionDirection || 'none';
+    } else if (active.isContentEditable && active.classList.contains('rich-editor')) {
+      const offsets = getRichSelectionOffsets(active);
+      if (offsets) {
+        richStart = offsets.start;
+        richEnd = offsets.end;
+      }
+    }
+  } catch (e) { /* ignore non-text controls */ }
+  const scrollSelectors = {
+    inspContent: '#inspContent',
+    inspDir: '#inspDir',
+    itemMain: '#itemMain',
+    itemList: '#itemList',
+    musicMain: '#musicMain',
+    musicList: '#musicList',
+    varsMain: '#varsMain',
+    varsList: '#varsList',
+    tokensMain: '#tokensMain',
+    issuesWrap: '.issues-wrap',
+  };
+  const scrolls = {};
+  for (const [key, sel] of Object.entries(scrollSelectors)) {
+    const node = document.querySelector(sel);
+    if (node) scrolls[sel] = { top: node.scrollTop, left: node.scrollLeft };
+  }
+  return { selector, start, end, direction, richStart, richEnd, activeScrollTop: active.scrollTop || 0, scrolls };
+}
+
+function restoreEditorFocus(desc) {
+  if (!desc) return;
+  const applyScrolls = () => {
+    for (const [sel, pos] of Object.entries(desc.scrolls || {})) {
+      const node = document.querySelector(sel);
+      if (node) {
+        node.scrollTop = pos.top;
+        node.scrollLeft = pos.left;
+      }
+    }
+  };
+  const fitFocus = () => {
+    const target = document.querySelector(desc.selector);
+    if (!target) return false;
+    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+    if (desc.start !== null && typeof target.setSelectionRange === 'function') {
+      const len = typeof target.value === 'string' ? target.value.length : 0;
+      try {
+        target.setSelectionRange(Math.min(desc.start, len), Math.min(desc.end ?? desc.start, len), desc.direction || 'none');
+      } catch (e) { /* ignore */ }
+    } else if (desc.richStart !== null && target.classList && target.classList.contains('rich-editor')) {
+      setRichSelectionByRawOffsets(target, desc.richStart, desc.richEnd ?? desc.richStart);
+    }
+    if (desc.activeScrollTop) target.scrollTop = desc.activeScrollTop;
+    return true;
+  };
+  if (!fitFocus()) requestAnimationFrame(fitFocus);
+  applyScrolls();
+  requestAnimationFrame(applyScrolls);
+}
+
 function debounce(fn, ms) {
   let timer = 0;
   return (...args) => {
@@ -216,7 +376,14 @@ function snapshotHistory(label) {
   return {
     dataJson: JSON.stringify(state.data),
     layoutJson: JSON.stringify(state.layout),
+    itemsJson: JSON.stringify(state.itemsData),
+    musicJson: JSON.stringify(state.musicData),
+    varMetaJson: JSON.stringify(state.varMeta),
+    wholeDraftsJson: JSON.stringify(state.wholeDrafts),
     selectedId: state.selectedId,
+    selectedItemIndex: state.selectedItemIndex,
+    selectedMusicIndex: state.selectedMusicIndex,
+    varsSelected: state.varsSelected,
     label: label || '编辑',
   };
 }
@@ -235,18 +402,28 @@ function recordHistory(label, opts = {}) {
   const active = document.activeElement;
   const tag = (active && active.tagName || '').toLowerCase();
   const fieldish = tag === 'input' || tag === 'textarea' || tag === 'select' || (active && active.isContentEditable);
+  const fieldKey = fieldish
+    ? (active.getAttribute('data-history-key') || selectorForElement(active) || active.id || active.className || '')
+    : '';
+  if (active && typeof active.value === 'string' && (tag === 'input' || tag === 'textarea')) {
+    active.dataset.historyBase = active.value;
+  }
   const mergeKey = opts.mergeKey !== undefined
     ? opts.mergeKey
-    : (opts.forceNew ? '' : (fieldish
-      ? `field:${state.selectedId || ''}:${active.id || ''}:${active.className || ''}:${active.getAttribute('data-field') || ''}`
-      : ''));
+    : (opts.forceNew ? '' : (fieldish ? `field:${state.selectedId || ''}:${fieldKey}` : ''));
   const now = Date.now();
   const snap = snapshotHistory(label);
   const last = state.history[state.historyIndex];
-  if (last && last.dataJson === snap.dataJson && last.layoutJson === snap.layoutJson) return;
+  if (last
+    && last.dataJson === snap.dataJson
+    && last.layoutJson === snap.layoutJson
+    && last.itemsJson === snap.itemsJson
+    && last.musicJson === snap.musicJson
+    && last.varMetaJson === snap.varMetaJson
+    && last.wholeDraftsJson === snap.wholeDraftsJson) return;
   const canMerge = !opts.forceNew && mergeKey && mergeKey === state.historyMergeKey
     && state.historyIndex === state.history.length - 1
-    && now - state.historyTime < 700;
+    && now - state.historyTime < (opts.mergeWindow || 700);
   if (canMerge) {
     snap.label = label || last.label;
     state.history[state.historyIndex] = snap;
@@ -287,14 +464,29 @@ function updateHistoryButtons() {
   }
 }
 
-function applyHistorySnapshot(snap) {
+function applyHistorySnapshot(snap, focusDesc = null) {
   const prevSelected = state.selectedId;
   state.data = JSON.parse(snap.dataJson);
   state.layout = JSON.parse(snap.layoutJson);
+  state.itemsData = JSON.parse(snap.itemsJson || '{"items":[]}');
+  state.musicData = JSON.parse(snap.musicJson || '{"tracks":[]}');
+  state.varMeta = JSON.parse(snap.varMetaJson || '{}');
+  state.wholeDrafts = JSON.parse(snap.wholeDraftsJson || '{}');
   state.selectedId = prevSelected && getNode(prevSelected)
     ? prevSelected
     : (snap.selectedId && getNode(snap.selectedId) ? snap.selectedId : null);
-  state.dirty = state.historyIndex !== state.savedHistoryIndex;
+  const itemCount = itemList().length;
+  state.selectedItemIndex = itemCount
+    ? clamp(Number.isFinite(snap.selectedItemIndex) ? snap.selectedItemIndex : 0, 0, itemCount - 1)
+    : -1;
+  const trackCount = musicTracks().length;
+  state.selectedMusicIndex = trackCount
+    ? clamp(Number.isFinite(snap.selectedMusicIndex) ? snap.selectedMusicIndex : 0, 0, trackCount - 1)
+    : -1;
+  if (snap.varsSelected) state.varsSelected = snap.varsSelected;
+  state.dirty = snap.dataJson !== (state.savedPlotJson || snap.dataJson);
+  state.itemsDirty = snap.itemsJson !== (state.savedItemsJson || snap.itemsJson);
+  state.musicDirty = snap.musicJson !== (state.savedMusicJson || snap.musicJson);
   state.issues = [];
   ensurePositions(false);
   validateAll();
@@ -307,23 +499,28 @@ function applyHistorySnapshot(snap) {
   if (panelShown('issues')) renderIssues();
   updateChrome();
   updateHistoryButtons();
+  restoreEditorFocus(focusDesc);
   scheduleWorkspaceSave();
 }
 
 function undo() {
   if (state.historyIndex <= 0) return;
+  const focusDesc = captureEditorFocus();
+  const label = (state.history[state.historyIndex] || {}).label || '编辑';
   state.historyIndex--;
   state.historyMergeKey = '';
-  applyHistorySnapshot(state.history[state.historyIndex]);
-  setStatus(`已撤回（剩 ${state.historyIndex} 步）`);
+  applyHistorySnapshot(state.history[state.historyIndex], focusDesc);
+  setStatus(`已撤回：${label}`);
 }
 
 function redo() {
   if (state.historyIndex >= state.history.length - 1) return;
+  const focusDesc = captureEditorFocus();
   state.historyIndex++;
+  const label = (state.history[state.historyIndex] || {}).label || '编辑';
   state.historyMergeKey = '';
-  applyHistorySnapshot(state.history[state.historyIndex]);
-  setStatus(`已回退（剩 ${state.history.length - 1 - state.historyIndex} 步）`);
+  applyHistorySnapshot(state.history[state.historyIndex], focusDesc);
+  setStatus(`已回退：${label}`);
 }
 
 function markDirty(label) {
@@ -388,6 +585,8 @@ function updateChrome() {
   const tabCount = $('#tabIssueCount');
   setTextIfChanged(tabCount, String(total));
   if (tabCount.className !== cls) tabCount.className = cls;
+  $('#btnItemSave')?.classList.toggle('primary', state.itemsDirty);
+  $('#btnMusicSave')?.classList.toggle('primary', state.musicDirty);
   updateHistoryButtons();
 }
 
@@ -482,8 +681,9 @@ function validateMusicData(data) {
   return data;
 }
 
-function markMusicDirty() {
+function markMusicDirty(label) {
   state.musicDirty = true;
+  recordHistory(label || '编辑曲库');
   updateChrome();
   $('#btnMusicSave')?.classList.add('primary');
   scheduleValidate();
@@ -530,7 +730,7 @@ function renderMusicView() {
     tracks.splice(state.selectedMusicIndex, 1);
     if (state.musicData.default_track === selected.id) state.musicData.default_track = tracks[0]?.id || 0;
     state.selectedMusicIndex = Math.min(state.selectedMusicIndex, tracks.length - 1);
-    markMusicDirty();
+    markMusicDirty('删除曲目');
     renderMusicView();
   });
   main.append(head);
@@ -559,7 +759,7 @@ function renderMusicView() {
   const defaultCheck = el('input', { type: 'checkbox', checked: state.musicData.default_track === selected.id });
   defaultCheck.addEventListener('change', () => {
     state.musicData.default_track = defaultCheck.checked ? selected.id : 0;
-    markMusicDirty();
+    markMusicDirty('设置默认曲目');
     renderMusicView();
   });
   grid.append(el('div', { class: 'field full' }, el('label', null, '开局默认曲目'), el('label', { class: 'item-check' }, defaultCheck, '将此曲设为默认剧情音乐')));
@@ -574,7 +774,7 @@ function addMusicTrack() {
   while (used.has(id)) id++;
   musicTracks().push({ id, name: '新曲目', file: 'assets/sounds/' });
   state.selectedMusicIndex = musicTracks().length - 1;
-  markMusicDirty();
+  markMusicDirty('新增曲目');
   renderMusicView();
 }
 
@@ -591,6 +791,7 @@ async function saveMusic() {
       setStatus(`已保存到 ${result.path}`);
     }
     state.musicDirty = false;
+    state.savedMusicJson = JSON.stringify(state.musicData);
     updateChrome();
     $('#btnMusicSave')?.classList.remove('primary');
     toast(state.staticMode ? '曲库已保存到浏览器本地；导出可下载 music.json' : '已保存 assets/data/music.json', 'ok');
@@ -611,7 +812,7 @@ async function importMusicFile(file) {
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     state.musicData = validateMusicData(JSON.parse(text));
     state.selectedMusicIndex = state.musicData.tracks.length ? 0 : -1;
-    markMusicDirty();
+    markMusicDirty('导入 music.json');
     renderMusicView();
     toast(`已导入 ${state.musicData.tracks.length} 首曲目`, 'ok');
   } catch (err) {
@@ -727,8 +928,10 @@ function parseConditionForBuilder(expression) {
     if (!comparison) return { rows: [], error: '此条件包含暂不支持图形化编辑的写法；原文不会被修改。' };
     const [, key, sourceOp, value] = comparison;
     const negate = sourceOp in INVERSE_CONDITION_OP && ['!=', '<=', '>='].includes(sourceOp);
-    rows.push({ type: 'variable', key, op: negate ? INVERSE_CONDITION_OP[sourceOp] : sourceOp,
-      value: value.trim(), negate, join: joins[index - 1] || '&&' });
+    rows.push({
+      type: 'variable', key, op: negate ? INVERSE_CONDITION_OP[sourceOp] : sourceOp,
+      value: value.trim(), negate, join: joins[index - 1] || '&&',
+    });
   }
   if (joins.length !== rows.length - 1) return { rows: [], error: '条件连接符不完整；原文不会被修改。' };
   return { rows, error: '' };
@@ -749,7 +952,8 @@ function conditionBuilderExpression(rows) {
       if (!op) throw new Error('请选择有效的比较方式');
       atom = `${key} ${op} ${value}`;
     }
-    return index === 0 ? atom : `${row.join || '&&'} ${atom}`;
+    if (index === 0) return atom;
+    return `${row.join || '&&'} ${atom}`;
   }).join(' ');
 }
 
@@ -785,6 +989,19 @@ function makeConditionTools(input) {
       if (validationOutput) validationOutput.textContent = error.message;
     }
   };
+
+  const applyRows = () => {
+    try {
+      const expression = conditionBuilderExpression(rows);
+      input.value = expression;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      loadError = '';
+      renderBuilder();
+    } catch (error) {
+      if (validationOutput) validationOutput.textContent = error.message;
+    }
+  };
+
   const renderBuilder = () => {
     panel.textContent = '';
     if (loadError) panel.append(el('div', { class: 'condition-builder-warning' }, loadError));
@@ -795,9 +1012,14 @@ function makeConditionTools(input) {
       renderBuilder();
     });
     const reset = el('button', { class: 'btn small', type: 'button' }, loadError ? '从空白开始' : '清空');
-    reset.addEventListener('click', () => { rows = []; loadError = ''; renderBuilder(); });
+    reset.addEventListener('click', () => {
+      rows = [];
+      loadError = '';
+      renderBuilder();
+    });
     controls.append(addRule, reset);
     panel.append(controls);
+
     if (!rows.length) panel.append(el('div', { class: 'condition-builder-empty' }, '没有条件：该选项 / 效果始终可用。'));
     rows.forEach((rule, index) => {
       const row = el('div', { class: 'condition-rule' });
@@ -806,8 +1028,13 @@ function makeConditionTools(input) {
         join.title = '与上一条条件的关系';
         join.addEventListener('change', () => { rule.join = join.value; refreshPreview(); });
         row.append(join);
-      } else row.append(el('span', { class: 'condition-rule-first' }, '当'));
-      const kind = opts([{ value: 'variable', label: '变量比较' }, { value: 'item', label: '道具持有' }], rule.type);
+      } else {
+        row.append(el('span', { class: 'condition-rule-first' }, '当'));
+      }
+      const kind = opts([
+        { value: 'variable', label: '变量比较' },
+        { value: 'item', label: '道具持有' },
+      ], rule.type);
       kind.addEventListener('change', () => {
         rule.type = kind.value;
         if (rule.type === 'item' && !rule.id) rule.id = itemList()[0]?.id || '';
@@ -823,11 +1050,14 @@ function makeConditionTools(input) {
         itemSelect.addEventListener('change', () => { rule.id = itemSelect.value; refreshPreview(); });
         row.append(itemSelect);
       } else {
-        const variable = el('input', { class: 'condition-rule-source', type: 'text', value: rule.key || '', list: 'varNameList', placeholder: '变量名' });
+        const variable = el('input', {
+          class: 'condition-rule-source', type: 'text', value: rule.key || '',
+          list: 'varNameList', placeholder: '变量名', 'data-native-undo': true,
+        });
         variable.addEventListener('input', () => { rule.key = variable.value; refreshPreview(); });
         const op = opts(COND_OPS.map(value => ({ value, label: value })), rule.op || '==');
         op.addEventListener('change', () => { rule.op = op.value; refreshPreview(); });
-        const value = el('input', { class: 'condition-rule-value', type: 'text', value: rule.value || '', placeholder: '比较值' });
+        const value = el('input', { class: 'condition-rule-value', type: 'text', value: rule.value || '', placeholder: '比较值', 'data-native-undo': true });
         value.addEventListener('input', () => { rule.value = value.value; refreshPreview(); });
         row.append(variable, op, value);
       }
@@ -839,6 +1069,7 @@ function makeConditionTools(input) {
       row.append(negate, remove);
       panel.append(row);
     });
+
     const footer = el('div', { class: 'condition-builder-footer' });
     const preview = el('code', { class: 'condition-builder-preview' });
     const error = el('span', { class: 'condition-builder-error' });
@@ -846,17 +1077,11 @@ function makeConditionTools(input) {
     validationOutput = error;
     refreshPreview();
     const apply = el('button', { class: 'btn small primary', type: 'button' }, '应用到条件');
-    apply.addEventListener('click', () => {
-      try {
-        input.value = conditionBuilderExpression(rows);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        loadError = '';
-        renderBuilder();
-      } catch (exception) { error.textContent = exception.message; }
-    });
+    apply.addEventListener('click', applyRows);
     footer.append(el('span', { class: 'muted small' }, '生成条件：'), preview, error, apply);
     panel.append(footer);
   };
+
   toggle.addEventListener('click', () => {
     panel.hidden = !panel.hidden;
     toggle.classList.toggle('primary', !panel.hidden);
@@ -893,17 +1118,21 @@ function validateItemsData(data) {
       if (!['set', 'add', 'sub', 'toggle', 'get'].includes(effect.op)) throw new Error(`items[${index}].effects[${effectIndex}].op 无效`);
       if (typeof effect.key !== 'string' || !effect.key.trim()) throw new Error(`items[${index}].effects[${effectIndex}].key 不能为空`);
       if (effect.condition !== undefined && typeof effect.condition !== 'string') throw new Error(`items[${index}].effects[${effectIndex}].condition 必须是字符串`);
-      if (!['toggle', 'get'].includes(effect.op) && !['boolean', 'number', 'string'].includes(typeof effect.value))
+      if (!['toggle', 'get'].includes(effect.op)
+        && !['boolean', 'number', 'string'].includes(typeof effect.value)) {
         throw new Error(`items[${index}].effects[${effectIndex}].value 必须是数字、布尔值或字符串`);
+      }
     }
-    if (item.type === '消耗品' && (!Array.isArray(item.effects) || item.effects.length === 0))
+    if (item.type === '消耗品' && (!Array.isArray(item.effects) || item.effects.length === 0)) {
       throw new Error(`消耗品「${item.name || item.id}」至少需要一个使用效果`);
+    }
   }
   return data;
 }
 
-function markItemsDirty() {
+function markItemsDirty(label) {
   state.itemsDirty = true;
+  recordHistory(label || '编辑道具');
   updateChrome();
   const saveButton = $('#btnItemSave');
   if (saveButton) saveButton.classList.add('primary');
@@ -951,7 +1180,7 @@ function renderItemsView() {
     if (!await askConfirm('删除道具', `删除「${selected.name || selected.id}」后，引用它的 #(get)、get effect 与 has_item 条件将无法生效。确定删除？`, '删除道具', true)) return;
     items.splice(state.selectedItemIndex, 1);
     state.selectedItemIndex = Math.min(state.selectedItemIndex, items.length - 1);
-    markItemsDirty();
+    markItemsDirty('删除道具');
     renderItemsView();
   });
   main.append(head);
@@ -981,7 +1210,7 @@ function renderItemsView() {
     selected.type = typeSelect.value;
     if (selected.type === '卡牌盒') selected.box = true;
     else delete selected.box;
-    markItemsDirty();
+    markItemsDirty('修改道具类型');
     renderItemsView();
   });
   grid.append(el('div', { class: 'field' }, el('label', null, '类型'), typeSelect));
@@ -992,83 +1221,110 @@ function renderItemsView() {
   if (selected.type === '文档') {
     addInput('文档全文（每行一条）', 'doc', Array.isArray(selected.doc) ? selected.doc.join('\n') : '', { multiline: true, rows: 8, full: true });
   }
+
   if (selected.type === '消耗品') {
     if (!Array.isArray(selected.effects)) selected.effects = [];
     const effectsPanel = el('section', { class: 'item-effects' });
     const effectsHead = el('div', { class: 'item-effects-head' },
-      el('strong', null, '使用效果'), el('span', { class: 'spacer' }),
+      el('strong', null, '使用效果'),
+      el('span', { class: 'spacer' }),
       el('button', { class: 'btn small primary', title: '添加使用效果', 'aria-label': '添加使用效果' }, '＋'),
     );
     effectsHead.querySelector('button').addEventListener('click', () => {
       selected.effects.push({ op: 'set', key: '', value: 0 });
-      markItemsDirty();
+      markItemsDirty('添加使用效果');
       renderItemsView();
     });
     effectsPanel.append(effectsHead);
     if (!selected.effects.length) effectsPanel.append(el('div', { class: 'empty-list' }, '使用消耗品时执行；请至少添加一个效果。'));
-    selected.effects.forEach((effectRaw, effectIndex) => {
-      if (!effectRaw || typeof effectRaw !== 'object' || Array.isArray(effectRaw))
+    selected.effects.forEach((effect, effectIndex) => {
+      if (!effect || typeof effect !== 'object' || Array.isArray(effect)) {
         selected.effects[effectIndex] = { op: 'set', key: '', value: 0 };
-      const effect = selected.effects[effectIndex];
+      }
+      const current = selected.effects[effectIndex];
       const row = el('div', { class: 'effect-row item-effect-row' });
-      const op = opts([
-        { value: 'set', label: '设置' }, { value: 'add', label: '增加' },
-        { value: 'sub', label: '减少' }, { value: 'toggle', label: '取反' },
+      const opSelect = opts([
+        { value: 'set', label: '设置' },
+        { value: 'add', label: '增加' },
+        { value: 'sub', label: '减少' },
+        { value: 'toggle', label: '取反' },
         { value: 'get', label: '获得道具' },
-      ], effect.op || 'set');
-      op.className = 'e-op';
-      let key;
-      if (effect.op === 'get') {
-        key = opts(itemList().map(item => ({ value: item.id, label: `${item.id} · ${item.name || item.id}` })), effect.key || '', '选择道具…');
-        if (effect.key && !hasItemDefinition(effect.key)) key.append(el('option', { value: effect.key }, `${effect.key} · (未定义)`));
-        key.value = effect.key || '';
-      } else key = el('input', { class: 'e-key', type: 'text', list: 'varNameList', value: effect.key || '', placeholder: '变量名' });
-      key.classList.add('e-key');
-      const currentType = effectValueType(effect.value);
+      ], current.op || 'set');
+      opSelect.className = 'e-op';
+      let keyControl;
+      if (current.op === 'get') {
+        keyControl = opts(itemList().map(item => ({ value: item.id, label: `${item.id} · ${item.name || item.id}` })), current.key || '', '选择道具…');
+        if (current.key && !hasItemDefinition(current.key)) keyControl.append(el('option', { value: current.key }, `${current.key} · (未定义)`));
+        keyControl.value = current.key || '';
+      } else {
+        keyControl = el('input', { class: 'e-key', type: 'text', list: 'varNameList', value: current.key || '', placeholder: '变量名' });
+      }
+      keyControl.classList.add('e-key');
+      const currentType = effectValueType(current.value);
       const valueType = opts([
-        { value: 'int', label: '数字' }, { value: 'bool', label: '布尔' }, { value: 'string', label: '字符串' },
+        { value: 'int', label: '数字' },
+        { value: 'bool', label: '布尔' },
+        { value: 'string', label: '字符串' },
       ], currentType === 'unknown' ? 'string' : currentType);
       valueType.className = 'e-type';
-      const value = el('input', { class: 'e-val', type: 'text', value: effectValueDisplay(effect.value, currentType), placeholder: '值' });
-      const condition = el('input', { class: 'e-condition-input', type: 'text', value: effect.condition || '', placeholder: '执行条件（可留空）' });
-      const conditionMsg = el('div', { class: 'token-mismatch' });
-      const conditionTools = makeConditionTools(condition);
-      conditionTools.classList.add('effect-condition');
+      const valueInput = el('input', {
+        class: 'e-val', type: 'text', value: effectValueDisplay(current.value, currentType), placeholder: '值',
+      });
+      const conditionInput = el('input', {
+        class: 'e-condition-input', type: 'text', value: current.condition || '',
+        placeholder: '执行条件（可留空）；可用 has_item(id)',
+      });
+      const conditionMessage = el('div', { class: 'token-mismatch' });
+      const conditionWrap = makeConditionTools(conditionInput);
+      conditionWrap.classList.add('effect-condition');
       const syncCondition = () => {
-        const error = conditionSyntaxError(condition.value);
-        conditionMsg.textContent = error ? `条件语法错误：${error}` : '';
-        if (condition.value.trim()) effect.condition = condition.value;
-        else delete effect.condition;
+        const error = conditionSyntaxError(conditionInput.value);
+        conditionMessage.textContent = error ? `条件语法错误：${error}` : '';
+        if (conditionInput.value.trim()) current.condition = conditionInput.value;
+        else delete current.condition;
       };
-      condition.addEventListener('input', () => { syncCondition(); markItemsDirty(); });
+      conditionInput.addEventListener('input', () => {
+        syncCondition();
+        markItemsDirty();
+      });
       syncCondition();
-      const syncValue = () => {
-        const noValue = op.value === 'toggle' || op.value === 'get';
-        row.classList.toggle('is-get', op.value === 'get');
-        value.hidden = noValue;
+      const syncValueControls = () => {
+        const noValue = current.op === 'toggle' || current.op === 'get';
+        row.classList.toggle('is-get', current.op === 'get');
+        valueInput.hidden = noValue;
         valueType.hidden = noValue;
-        value.disabled = noValue;
+        valueInput.disabled = noValue;
         valueType.disabled = noValue;
       };
-      op.addEventListener('change', () => {
-        effect.op = op.value;
-        if (effect.op === 'toggle' || effect.op === 'get') delete effect.value;
-        else if (effect.value === undefined) effect.value = effect.op === 'set' ? true : 0;
+      opSelect.addEventListener('change', () => {
+        current.op = opSelect.value;
+        if (current.op === 'toggle' || current.op === 'get') delete current.value;
+        else if (current.value === undefined) current.value = current.op === 'set' ? true : 0;
         markItemsDirty();
         renderItemsView();
       });
-      key.addEventListener(effect.op === 'get' ? 'change' : 'input', () => { effect.key = key.value.trim(); markItemsDirty(); });
-      valueType.addEventListener('change', () => {
-        effect.value = parseEffectValue(value.value, valueType.value);
-        value.value = effectValueDisplay(effect.value, valueType.value);
+      keyControl.addEventListener(current.op === 'get' ? 'change' : 'input', () => {
+        current.key = keyControl.value.trim();
         markItemsDirty();
       });
-      value.addEventListener('input', () => { effect.value = parseEffectValue(value.value, valueType.value); markItemsDirty(); });
-      const remove = el('button', { class: 'mini-btn e-del', type: 'button', title: '删除效果' }, '✕');
-      remove.addEventListener('click', () => { selected.effects.splice(effectIndex, 1); markItemsDirty(); renderItemsView(); });
-      row.append(op, key, value, valueType, remove);
-      syncValue();
-      effectsPanel.append(row, conditionTools, conditionMsg);
+      valueType.addEventListener('change', () => {
+        current.value = parseEffectValue(valueInput.value, valueType.value);
+        valueInput.value = effectValueDisplay(current.value, valueType.value);
+        markItemsDirty();
+      });
+      valueInput.addEventListener('input', () => {
+        current.value = parseEffectValue(valueInput.value, valueType.value);
+        markItemsDirty();
+      });
+      const deleteEffect = el('button', { class: 'mini-btn e-del', title: '删除效果' }, '✕');
+      deleteEffect.addEventListener('click', () => {
+        selected.effects.splice(effectIndex, 1);
+        markItemsDirty('删除使用效果');
+        renderItemsView();
+      });
+      row.append(opSelect, keyControl, valueInput, valueType, deleteEffect);
+      syncValueControls();
+      effectsPanel.append(row, conditionWrap, conditionMessage);
     });
     main.append(effectsPanel);
   }
@@ -1080,7 +1336,7 @@ function addItem() {
   while (used.has(String(id))) id++;
   itemList().push({ id: String(id), type: '物品', name: '新道具', desc: '' });
   state.selectedItemIndex = itemList().length - 1;
-  markItemsDirty();
+  markItemsDirty('新增道具');
   renderItemsView();
 }
 
@@ -1097,6 +1353,7 @@ async function saveItems() {
       setStatus(`已保存到 ${result.path}`);
     }
     state.itemsDirty = false;
+    state.savedItemsJson = JSON.stringify(state.itemsData);
     updateChrome();
     $('#btnItemSave')?.classList.remove('primary');
     toast(state.staticMode ? '道具表已保存到浏览器本地；导出可下载 items.json' : '已保存 assets/data/items.json', 'ok');
@@ -1117,7 +1374,7 @@ async function importItemsFile(file) {
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     state.itemsData = validateItemsData(JSON.parse(text));
     state.selectedItemIndex = state.itemsData.items.length ? 0 : -1;
-    markItemsDirty();
+    markItemsDirty('导入 items.json');
     renderItemsView();
     toast(`已导入 ${state.itemsData.items.length} 件道具`, 'ok');
   } catch (err) {
@@ -2698,6 +2955,7 @@ function renderInspector() {
     type: 'text',
     value: id,
     title: '节点 id（回车或失焦重命名，同时更新所有连线）',
+    'data-native-undo': true,
   });
   idInput.addEventListener('change', () => renameNode(id, idInput.value));
   idInput.addEventListener('keydown', (e) => {
@@ -2885,7 +3143,7 @@ function renderInspector() {
   const randList = el('div');
   randSec._content.append(randList);
   if (!Array.isArray(node.random_texts) || node.random_texts.length === 0) {
-    randList.append(el('div', { class: 'empty-list' }, '还没有随机正文。点上方「＋ 随机」添加。'));
+    randList.append(el('div', { class: 'empty-list' }, '还没有随机正文。点上方「＋」添加。'));
   } else {
     node.random_texts.forEach((rtRaw, ri) => {
       if (!rtRaw || typeof rtRaw !== 'object') node.random_texts[ri] = {};
@@ -2969,7 +3227,7 @@ function renderInspector() {
     ? '选项是玩家可点选的分支。「选项文字」是玩家看到的内容；「下一段剧情」选择点击后要跳到的剧情节点；「显示条件」留空表示始终显示。'
     : 'text 为空但有 to_id = 自动直跳（不打断玩家）；to_id 为空 = 占位空行；该页最后一次选项会自动结束这一节点。也可以直接从卡片右侧圆点拖线到其它节点来改 to_id / 新增选项。'));
   const emptyChoicesText = quick
-    ? '还没有选项。点上方「＋ 选项」添加下一步；不添加就表示这段剧情到此结束。'
+    ? '还没有选项。点上方「＋」添加下一步；不添加就表示这段剧情到此结束。'
     : '没有 choices 字段：游戏会把它当作结局节点（这条剧情走到这里就结束）。';
   if (!Array.isArray(node.choices)) {
     choicesSec._content.append(el('div', { class: 'empty-list' }, emptyChoicesText));
@@ -2980,7 +3238,7 @@ function renderInspector() {
     }
   } else if (node.choices.length === 0) {
     choicesSec._content.append(el('div', { class: 'empty-list' }, quick
-      ? '还没有选项。点上方「＋ 选项」添加下一步；不添加就表示这段剧情到此结束。'
+      ? '还没有选项。点上方「＋」添加下一步；不添加就表示这段剧情到此结束。'
       : 'choices 是空数组：这是一个结局节点。'));
   } else {
     const ids = nodeIds();
@@ -3444,18 +3702,466 @@ function setRowOpen(rowKeyBase, pairIndex, open) {
   }
 }
 
+function directiveChipModel(raw, prefix, argsText) {
+  const parts = String(argsText || '').split(',').map(value => value.trim());
+  const name = parts[0] || '';
+  const colorHex = (fallback) => {
+    const rgb = [1, 2, 3].map(i => Math.max(0, Math.min(255, Number(parts[i] ?? fallback) || 0)));
+    return '#' + rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+  };
+  switch (name) {
+    case 'stc':
+      return { tone: 'stc', icon: '⏱', label: `${parts[1] || '31'}ms`, title: '逐字速度（毫秒 / 字）' };
+    case 'sts':
+      return { tone: 'sts', icon: '⋯', label: `${parts[1] || '0'}ms`, title: '句间停顿（毫秒 / 句）' };
+    case 'fcl': {
+      const hex = colorHex('255');
+      return { tone: 'fcl', swatch: hex, label: '字色', title: `文字颜色 ${hex}` };
+    }
+    case 'bcl': {
+      const hex = colorHex('8');
+      return { tone: 'bcl', swatch: hex, label: '底色', title: `背景颜色 ${hex}` };
+    }
+    case 'stl': {
+      const alignMap = { l: '左', m: '中', r: '右' };
+      const align = parts[1] || 'l';
+      const label = alignMap[align] || align;
+      return { tone: 'stl', icon: '≡', label, title: `文字对齐：${label}` };
+    }
+    case 'cls':
+      return { tone: 'cls', icon: '✦', label: '清屏', title: '清除当前剧情画面' };
+    case 'fbk':
+      return { tone: 'fbk', icon: '↺', label: '回溯', title: '时间回溯' };
+    case 'sgm': {
+      const kind = parts[1] || '1';
+      let label = `小游戏${kind}`;
+      if (kind === '2') label = `对战${Number(parts[2] || 0) + 1}`;
+      else if (kind === '4') label = (parts[2] || 'b') === 'g' ? '女寝' : '男寝';
+      else if (kind === '6') label = '小卖部';
+      return { tone: 'sgm', icon: '▶', label, title: `小游戏：${label}` };
+    }
+    case 'doc': {
+      const ending = parts[1] === 'e';
+      return { tone: 'doc', icon: '▤', label: ending ? '文档■' : '文档▶', title: ending ? '结束显示文档' : '开始显示文档' };
+    }
+    case 'get': {
+      const id = parts[1] || '';
+      const item = itemList().find(entry => entry && entry.id === id);
+      const label = item?.name || id || '未选择';
+      return { tone: 'get', icon: '⬡', label, title: `获得道具：${label}${item ? `（${id}）` : ''}` };
+    }
+    case 'msc': {
+      const id = parts[1] ?? '0';
+      const track = musicTracks().find(entry => String(entry.id) === String(id));
+      if (String(id) === '0') return { tone: 'msc', icon: '♪', label: '静音', title: '停止音乐' };
+      const label = track?.name || `曲目 ${id}`;
+      return { tone: 'msc', icon: '♪', label, title: `切换音乐：${label}` };
+    }
+    default:
+      if (prefix === '@') return { tone: 'event', icon: '@', label: name || '事件', title: '事件指令' };
+      return { tone: 'unknown', icon: 'ƒ', label: name || '未知', title: '未知指令' };
+  }
+}
+
+function parseDirectiveSegments(raw) {
+  const text = String(raw ?? '');
+  const out = [];
+  const re = /([#@])\(([^)]*)\)/g;
+  let last = 0;
+  let match;
+  while ((match = re.exec(text))) {
+    if (match.index > last) out.push({ type: 'text', text: text.slice(last, match.index) });
+    out.push({ type: 'directive', raw: match[0], prefix: match[1], args: match[2] });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) out.push({ type: 'text', text: text.slice(last) });
+  return out;
+}
+
+function createDirectiveChipNode(segment) {
+  const model = directiveChipModel(segment.raw, segment.prefix, segment.args);
+  const children = [];
+  if (model.swatch) children.push(el('span', { class: 'dir-chip-swatch', style: { background: model.swatch } }));
+  if (model.icon) children.push(el('span', { class: 'dir-chip-icon' }, model.icon));
+  if (model.label) children.push(el('span', { class: 'dir-chip-label' }, model.label));
+  return el('span', {
+    class: `dir-chip tone-${model.tone}`,
+    contenteditable: 'false',
+    tabindex: '0',
+    role: 'button',
+    title: `${model.title} · ${segment.raw}（点击编辑）`,
+    'aria-label': `${model.title}：${segment.raw}`,
+    dataset: { directiveRaw: segment.raw },
+  }, ...children);
+}
+
+function serializeRichNode(node) {
+  if (node.nodeType === 3) return (node.nodeValue || '').replace(/\u00a0/g, ' ');
+  if (node.nodeType !== 1) return '';
+  if (node.dataset && node.dataset.directiveRaw !== undefined) return node.dataset.directiveRaw;
+  if (node.tagName === 'BR') return '\n';
+  let out = '';
+  for (const child of node.childNodes) out += serializeRichNode(child);
+  if (/^(DIV|P|LI)$/.test(node.tagName)) out += '\n';
+  return out;
+}
+
+function serializeRichFragment(fragment) {
+  const nodes = Array.from(fragment.childNodes);
+  let out = '';
+  nodes.forEach((node, index) => {
+    if (node.nodeType === 1 && node.tagName === 'BR') {
+      if (index === nodes.length - 1) return;
+      out += '\n';
+      return;
+    }
+    out += serializeRichNode(node);
+  });
+  return out;
+}
+
+function serializeRichEditor(editor) {
+  return editor ? serializeRichFragment(editor) : '';
+}
+
+function renderRichEditor(editor, raw) {
+  const text = String(raw ?? '');
+  editor.textContent = '';
+  for (const segment of parseDirectiveSegments(text)) {
+    editor.append(segment.type === 'text' ? document.createTextNode(segment.text) : createDirectiveChipNode(segment));
+  }
+  editor.classList.toggle('is-empty', !text);
+}
+
+function locateRichRawOffset(editor, target) {
+  let pos = 0;
+  let result = null;
+  const visit = (node) => {
+    if (result) return;
+    if (node.nodeType === 3) {
+      const text = node.nodeValue || '';
+      if (target <= pos + text.length) {
+        result = { node, offset: Math.max(0, Math.min(text.length, target - pos)) };
+        return;
+      }
+      pos += text.length;
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    if (node.dataset && node.dataset.directiveRaw !== undefined) {
+      const len = node.dataset.directiveRaw.length;
+      if (target <= pos + len) {
+        const parent = node.parentNode;
+        const index = Array.prototype.indexOf.call(parent.childNodes, node);
+        result = { node: parent, offset: target <= pos ? index : index + 1 };
+        return;
+      }
+      pos += len;
+      return;
+    }
+    if (node.tagName === 'BR') {
+      pos += 1;
+      return;
+    }
+    for (const child of node.childNodes) {
+      visit(child);
+      if (result) return;
+    }
+  };
+  if (target <= 0) return { node: editor, offset: 0 };
+  for (const child of editor.childNodes) {
+    visit(child);
+    if (result) return result;
+  }
+  return { node: editor, offset: editor.childNodes.length };
+}
+
+function setRichSelectionByRawOffsets(editor, start, end = start) {
+  if (!editor || !editor.isConnected) return;
+  const len = serializeRichEditor(editor).length;
+  const s = Math.max(0, Math.min(Number(start) || 0, len));
+  const rawEnd = end === null || end === undefined ? s : Number(end);
+  const e = Math.max(s, Math.min(Number.isFinite(rawEnd) ? rawEnd : s, len));
+  try {
+    const a = locateRichRawOffset(editor, s);
+    const b = locateRichRawOffset(editor, e);
+    const range = document.createRange();
+    range.setStart(a.node, a.offset);
+    range.setEnd(b.node, b.offset);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    lastRichSelection = { editor, range: range.cloneRange() };
+  } catch (e) { /* ignore invalid selection */ }
+}
+
+function containsEditableDirectiveText(editor) {
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node.parentElement && node.parentElement.closest('.dir-chip')) continue;
+    if (/[#@]\([^)]*\)/.test(node.nodeValue || '')) return true;
+  }
+  return false;
+}
+
+function adjacentChipNode(editor, range, direction) {
+  const isChip = node => node && node.nodeType === 1 && node.classList && node.classList.contains('dir-chip');
+  const container = range.startContainer;
+  const offset = range.startOffset;
+  if (container.nodeType === 3) {
+    if (direction < 0) {
+      if (offset > 0) return null;
+      let sibling = container.previousSibling;
+      while (sibling && sibling.nodeType === 3 && !sibling.nodeValue) sibling = sibling.previousSibling;
+      return isChip(sibling) ? sibling : null;
+    }
+    if (offset < (container.nodeValue || '').length) return null;
+    let sibling = container.nextSibling;
+    while (sibling && sibling.nodeType === 3 && !sibling.nodeValue) sibling = sibling.nextSibling;
+    return isChip(sibling) ? sibling : null;
+  }
+  if (container.nodeType === 1) {
+    const children = container.childNodes;
+    if (direction < 0) {
+      let index = offset - 1;
+      while (index >= 0) {
+        const node = children[index];
+        if (node.nodeType === 3 && !node.nodeValue) { index--; continue; }
+        return isChip(node) ? node : null;
+      }
+    } else {
+      let index = offset;
+      while (index < children.length) {
+        const node = children[index];
+        if (node.nodeType === 3 && !node.nodeValue) { index++; continue; }
+        return isChip(node) ? node : null;
+      }
+    }
+  }
+  return null;
+}
+
+function createRichTextarea(textarea, opts = {}) {
+  const editor = el('div', {
+    class: `rich-editor ${opts.className || ''}`.trim(),
+    contenteditable: 'true',
+    role: 'textbox',
+    'aria-multiline': opts.multiline === false ? 'false' : 'true',
+    spellcheck: 'false',
+    'data-placeholder': opts.placeholder || textarea.placeholder || '',
+  });
+  if (textarea.id) {
+    editor.id = textarea.id;
+    textarea.removeAttribute('id');
+  }
+  textarea.classList.add('rich-source');
+  textarea.setAttribute('aria-hidden', 'true');
+  textarea.tabIndex = -1;
+  renderRichEditor(editor, textarea.value);
+  ensureRichSelectionTracker();
+  let chipActivator = null;
+  let composing = false;
+  let convertTimer = 0;
+  const rememberSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return null;
+    return range;
+  };
+  const setSelectionToRange = (range) => {
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    lastRichSelection = { editor, range: range.cloneRange() };
+  };
+  const getInsertRange = () => {
+    const current = rememberSelection();
+    if (current) return current.cloneRange();
+    if (lastRichSelection && lastRichSelection.editor === editor && editor.isConnected) {
+      const saved = lastRichSelection.range;
+      if (editor.contains(saved.startContainer) && editor.contains(saved.endContainer)) {
+        try { return saved.cloneRange(); } catch (e) { /* ignore */ }
+      }
+    }
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    return range;
+  };
+  const syncFromEditor = () => {
+    if (composing) return;
+    const raw = serializeRichEditor(editor);
+    editor.classList.toggle('is-empty', !raw);
+    if (textarea.value === raw) return;
+    textarea.value = raw;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const insertContent = (text) => {
+    if (!text) return;
+    const range = getInsertRange();
+    editor.focus({ preventScroll: true });
+    range.deleteContents();
+    let inserted = false;
+    for (const segment of parseDirectiveSegments(text)) {
+      const node = segment.type === 'text' ? document.createTextNode(segment.text) : createDirectiveChipNode(segment);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      inserted = true;
+    }
+    if (inserted) setSelectionToRange(range);
+    syncFromEditor();
+  };
+  const refresh = () => {
+    clearTimeout(convertTimer);
+    convertTimer = 0;
+    const preserved = rememberSelection() ? getRichSelectionOffsets(editor) : null;
+    renderRichEditor(editor, textarea.value);
+    if (preserved) {
+      try { editor.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      setRichSelectionByRawOffsets(editor, preserved.start, preserved.end);
+    }
+  };
+  const maybeConvertTypedDirectives = () => {
+    convertTimer = 0;
+    if (!editor.isConnected || composing) return;
+    if (!containsEditableDirectiveText(editor)) return;
+    const preserved = getRichSelectionOffsets(editor);
+    const raw = serializeRichEditor(editor);
+    if (textarea.value !== raw) {
+      textarea.value = raw;
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    renderRichEditor(editor, textarea.value);
+    editor.focus({ preventScroll: true });
+    if (preserved) setRichSelectionByRawOffsets(editor, preserved.start, preserved.end);
+  };
+  editor.addEventListener('compositionstart', () => { composing = true; });
+  editor.addEventListener('compositionend', () => {
+    composing = false;
+    syncFromEditor();
+    if (containsEditableDirectiveText(editor)) {
+      clearTimeout(convertTimer);
+      convertTimer = setTimeout(maybeConvertTypedDirectives, 0);
+    }
+  });
+  editor.addEventListener('input', () => {
+    if (composing) return;
+    syncFromEditor();
+    if (containsEditableDirectiveText(editor)) {
+      clearTimeout(convertTimer);
+      convertTimer = setTimeout(maybeConvertTypedDirectives, 0);
+    }
+  });
+  editor.addEventListener('keydown', (e) => {
+    if (composing || e.isComposing) return;
+    const chipTarget = e.target && e.target.closest ? e.target.closest('.dir-chip') : null;
+    if (chipTarget && editor.contains(chipTarget) && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (chipActivator) {
+        const index = Array.from(editor.querySelectorAll('.dir-chip')).indexOf(chipTarget);
+        chipActivator(index, chipTarget.dataset.directiveRaw);
+      }
+      return;
+    }
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount && sel.isCollapsed) {
+        const range = sel.getRangeAt(0);
+        if (editor.contains(range.startContainer)) {
+          const chip = adjacentChipNode(editor, range, e.key === 'Backspace' ? -1 : 1);
+          if (chip) {
+            e.preventDefault();
+            chip.remove();
+            syncFromEditor();
+            return;
+          }
+        }
+      }
+    }
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      insertContent('\n');
+    }
+  });
+  editor.addEventListener('mousedown', (e) => {
+    const chip = e.target.closest && e.target.closest('.dir-chip');
+    if (chip && editor.contains(chip)) e.preventDefault();
+  });
+  editor.addEventListener('click', (e) => {
+    const chip = e.target.closest && e.target.closest('.dir-chip');
+    if (!chip || !editor.contains(chip)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (chipActivator) {
+      const index = Array.from(editor.querySelectorAll('.dir-chip')).indexOf(chip);
+      chipActivator(index, chip.dataset.directiveRaw);
+    }
+  });
+  editor.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const text = (e.clipboardData || window.clipboardData)?.getData('text/plain') || '';
+    if (text) insertContent(text);
+  });
+  editor.addEventListener('copy', (e) => {
+    const range = rememberSelection();
+    if (!range || range.collapsed) return;
+    e.preventDefault();
+    if (e.clipboardData) e.clipboardData.setData('text/plain', serializeRichFragment(range.cloneContents()));
+  });
+  editor.addEventListener('cut', (e) => {
+    const range = rememberSelection();
+    if (!range || range.collapsed) return;
+    e.preventDefault();
+    if (e.clipboardData) e.clipboardData.setData('text/plain', serializeRichFragment(range.cloneContents()));
+    range.deleteContents();
+    range.collapse(true);
+    setSelectionToRange(range);
+    syncFromEditor();
+  });
+  textarea.addEventListener('input', () => {
+    const raw = textarea.value;
+    editor.classList.toggle('is-empty', !raw);
+    if (serializeRichEditor(editor) === raw) return;
+    renderRichEditor(editor, raw);
+  });
+  textarea._richEditor = {
+    editor,
+    getSelectionOffsets: () => getRichSelectionOffsets(editor),
+    setSelectionByRawOffsets: (start, end) => {
+      editor.focus({ preventScroll: true });
+      setRichSelectionByRawOffsets(editor, start, end);
+    },
+    insertText: (text) => insertContent(text),
+    refresh,
+    focus: () => {
+      editor.focus({ preventScroll: true });
+    },
+    setChipActivator: (fn) => { chipActivator = typeof fn === 'function' ? fn : null; },
+  };
+  return el('div', { class: 'rich-editor-wrap' }, editor, textarea);
+}
+
+function focusRawEditor(area) {
+  if (area && area._richEditor) area._richEditor.focus();
+  else if (area) area.focus();
+}
+
 function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   const bar = el('div', { class: 'directive-bar' });
   const visualPanel = el('div', {
     class: 'directive-visual-panel',
-    hidden: !/[#@]\([^)]*\)/.test(rawArea.value),
+    hidden: true,
   });
   const visualToggle = el('button', {
-    class: 'btn small primary directive-visual-toggle',
+    class: 'btn small directive-visual-toggle',
     type: 'button',
-    title: '图形化编辑 #(stc,…)、#(sts,…) 等剧情函数',
-    'aria-expanded': String(!visualPanel.hidden),
-  }, '函数图形化编辑');
+    title: '打开函数参数面板；也可以直接点击正文中的函数图形',
+    'aria-expanded': 'false',
+  }, '函数参数');
   const commandOptions = [
     { value: 'stc', label: '逐字速度' }, { value: 'sts', label: '句间停顿' },
     { value: 'fcl', label: '文字颜色' }, { value: 'bcl', label: '背景颜色' },
@@ -3480,7 +4186,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     };
     insertAtCursor(rawArea, `#(${defaults[addKind.value]}) `);
     onChanged();
-    rawArea.focus();
+    focusRawEditor(rawArea);
   });
   bar.append(visualToggle, addKind, addDirective);
   if (nodeParam) {
@@ -3490,7 +4196,8 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     }, '插入 parameter');
     pbtn.addEventListener('click', () => {
       const val = rawArea.value;
-      const start = rawArea.selectionStart ?? val.length;
+      const richSel = rawArea._richEditor ? rawArea._richEditor.getSelectionOffsets() : null;
+      const start = richSel ? richSel.start : (rawArea.selectionStart ?? val.length);
       const before = val.slice(0, start);
       const after = val.slice(start);
       let insert = 'parameter';
@@ -3501,13 +4208,30 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       if (before && prevCh === "'" && after && nextCh === "'") insert = "parameter'";
       insertAtCursor(rawArea, insert);
       onChanged();
-      rawArea.focus();
+      focusRawEditor(rawArea);
     });
     bar.append(pbtn);
   }
   const tools = el('div', { class: 'directive-tools' }, bar, visualPanel);
+  let activeDirectiveIndex = -1;
+  let pendingFocusIndex = -1;
   const renderVisualDirectives = () => {
     if (visualPanel.hidden) return;
+    const activeInPanel = document.activeElement && visualPanel.contains(document.activeElement) ? document.activeElement : null;
+    const activeCardEl = activeInPanel ? activeInPanel.closest('.directive-card') : null;
+    const hadPendingFocus = pendingFocusIndex >= 0;
+    let focusCardIndex = -1;
+    let focusKey = '';
+    let focusSelStart = null;
+    let focusSelEnd = null;
+    if (activeInPanel && activeCardEl) {
+      focusCardIndex = Array.from(visualPanel.querySelectorAll('.directive-card')).indexOf(activeCardEl);
+      focusKey = activeInPanel.dataset.dirFocus || '';
+      if (typeof activeInPanel.selectionStart === 'number') {
+        focusSelStart = activeInPanel.selectionStart;
+        focusSelEnd = activeInPanel.selectionEnd;
+      }
+    }
     visualPanel.textContent = '';
     const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
     const replaceAt = (directiveIndex, args) => {
@@ -3530,7 +4254,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     const addDirective = (match, index) => {
       const parts = match[2].split(',').map(value => value.trim());
       const name = parts[0];
-      const card = el('div', { class: 'directive-card' });
+      const card = el('div', { class: 'directive-card' + (index === activeDirectiveIndex ? ' is-active' : '') });
       const labels = {
         stc: '逐字速度', sts: '句间停顿', fcl: '文字颜色', bcl: '背景颜色', stl: '文字对齐',
         cls: '清屏', fbk: '时间回溯', sgm: '小游戏', doc: '文档显示', get: '获得道具', msc: '切换音乐',
@@ -3542,12 +4266,14 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       const commit = (nextParts) => replaceAt(index, nextParts.join(','));
       if (name === 'stc' || name === 'sts') {
         const value = numeric(arg(parts, 1, name === 'stc' ? '31' : '186'));
+        value.dataset.dirFocus = 'value';
         controls.append(value, el('span', { class: 'muted small' }, '毫秒', name === 'stc' ? ' / 每个字' : ' / 句'));
         value.addEventListener('change', () => commit([name, String(Math.max(0, Number(value.value) || 0))]));
       } else if (name === 'fcl' || name === 'bcl') {
         const channel = [1, 2, 3].map((partIndex, channelIndex) => {
           const fallback = name === 'bcl' ? '8' : '255';
           const control = numeric(arg(parts, partIndex, fallback), { min: 0, max: 255 });
+          control.dataset.dirFocus = `channel-${channelIndex}`;
           control.addEventListener('change', () => {
             const rgb = channel.map((entry, i) => i === channelIndex ? String(Math.max(0, Math.min(255, Number(control.value) || 0))) : entry.value);
             commit([name, ...rgb]);
@@ -3555,6 +4281,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
           return control;
         });
         const color = el('input', { class: 'directive-color', type: 'color', value: `#${channel.map(value => Math.round(Number(value.value) || 0).toString(16).padStart(2, '0')).join('')}` });
+        color.dataset.dirFocus = 'color';
         color.title = '点选颜色';
         color.addEventListener('change', () => {
           const hex = color.value;
@@ -3567,6 +4294,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
         const align = opts([
           { value: 'l', label: '左对齐' }, { value: 'm', label: '居中' }, { value: 'r', label: '右对齐' },
         ], arg(parts, 1, 'l'));
+        align.dataset.dirFocus = 'align';
         align.addEventListener('change', () => commit([name, align.value]));
         controls.append(align);
       } else if (name === 'cls' || name === 'fbk') {
@@ -3577,6 +4305,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
           { value: '3', label: '小游戏 3' }, { value: '4', label: '寝室小游戏' },
           { value: '5', label: '小游戏 5' }, { value: '6', label: '小卖部' },
         ], arg(parts, 1, '1'));
+        kind.dataset.dirFocus = 'kind';
         const detail = opts(arg(parts, 1) === '2'
           ? Array.from({ length: 7 }, (_, i) => ({ value: String(i), label: `对战 ${i + 1}` }))
           : [{ value: 'b', label: '男生寝室' }, { value: 'g', label: '女生寝室' }], arg(parts, 2, '0'));
@@ -3594,22 +4323,26 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
           else if (kind.value === '4') detail.value = 'b';
           syncGame();
         });
+        detail.dataset.dirFocus = 'detail';
         detail.hidden = kind.value !== '2' && kind.value !== '4';
         detail.addEventListener('change', syncGame);
         controls.append(kind, detail);
       } else if (name === 'doc') {
         const mode = opts([{ value: 'b', label: '开始显示文档' }, { value: 'e', label: '结束显示文档' }], arg(parts, 1, 'b'));
+        mode.dataset.dirFocus = 'mode';
         mode.addEventListener('change', () => commit([name, mode.value]));
         controls.append(mode);
       } else if (name === 'get') {
         const options = itemList().map(item => ({ value: item.id, label: `${item.name || item.id} [${item.id}]` }));
         if (arg(parts, 1) && !hasItemDefinition(arg(parts, 1))) options.push({ value: arg(parts, 1), label: `${arg(parts, 1)}（未定义）` });
         const item = opts(options, arg(parts, 1), '选择道具…');
+        item.dataset.dirFocus = 'item';
         item.addEventListener('change', () => commit([name, item.value]));
         controls.append(item);
       } else if (name === 'msc') {
         const options = [{ value: '0', label: '停止音乐' }, ...musicTracks().map(track => ({ value: String(track.id), label: track.name }))];
         const track = opts(options, arg(parts, 1, '0'));
+        track.dataset.dirFocus = 'track';
         track.addEventListener('change', () => commit([name, track.value]));
         controls.append(track);
       } else {
@@ -3620,35 +4353,95 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
         const current = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
         const target = current[index];
         if (!target) return;
+        activeDirectiveIndex = -1;
         rawArea.value = rawArea.value.slice(0, target.index) + rawArea.value.slice(target.index + target[0].length);
         rawArea.dispatchEvent(new Event('input', { bubbles: true }));
       });
       card.append(controls, remove);
       visualPanel.append(card);
+      if (index === pendingFocusIndex) {
+        pendingFocusIndex = -1;
+        const focusTarget = controls.querySelector('input, select, button');
+        if (focusTarget) {
+          requestAnimationFrame(() => {
+            try { focusTarget.focus({ preventScroll: true }); } catch (e) { focusTarget.focus(); }
+          });
+        }
+      }
     };
     if (!matches.length) visualPanel.append(el('div', { class: 'directive-visual-empty' }, '这行正文没有指令。可从上方选择一种指令后添加。'));
     matches.forEach(addDirective);
     const unknown = matches.filter(match => !KNOWN_DIRECTIVES.has(match[2].split(',')[0].trim()));
     if (unknown.length) visualPanel.append(el('div', { class: 'directive-visual-note' }, `${unknown.length} 条未知指令以原始文本保留；不会自动修改。`));
+    if (!hadPendingFocus && focusCardIndex >= 0) {
+      const cards = visualPanel.querySelectorAll('.directive-card');
+      const targetCard = cards[focusCardIndex];
+      if (targetCard) {
+        let nextFocus = focusKey ? targetCard.querySelector(`[data-dir-focus="${focusKey}"]`) : null;
+        if (!nextFocus) nextFocus = targetCard.querySelector('.directive-card-controls input, .directive-card-controls select, .directive-card-controls button');
+        if (nextFocus) {
+          try {
+            nextFocus.focus({ preventScroll: true });
+            if (focusSelStart !== null && typeof nextFocus.setSelectionRange === 'function') {
+              nextFocus.setSelectionRange(focusSelStart, focusSelEnd ?? focusSelStart);
+            }
+          } catch (e) { try { nextFocus.focus(); } catch (err) { /* ignore */ } }
+        }
+      }
+    }
+  };
+  const openVisualPanel = (index = -1) => {
+    visualPanel.hidden = false;
+    visualToggle.classList.add('primary');
+    visualToggle.setAttribute('aria-expanded', 'true');
+    activeDirectiveIndex = Number.isInteger(index) && index >= 0 ? index : -1;
+    pendingFocusIndex = activeDirectiveIndex;
+    renderVisualDirectives();
+    if (activeDirectiveIndex >= 0) {
+      const activeCard = visualPanel.querySelector('.directive-card.is-active');
+      if (activeCard) activeCard.scrollIntoView({ block: 'nearest' });
+    }
   };
   visualToggle.addEventListener('click', () => {
-    visualPanel.hidden = !visualPanel.hidden;
-    visualToggle.classList.toggle('primary', !visualPanel.hidden);
-    visualToggle.setAttribute('aria-expanded', String(!visualPanel.hidden));
-    renderVisualDirectives();
+    if (visualPanel.hidden) {
+      openVisualPanel(-1);
+    } else {
+      visualPanel.hidden = true;
+      visualToggle.classList.remove('primary');
+      visualToggle.setAttribute('aria-expanded', 'false');
+      activeDirectiveIndex = -1;
+      pendingFocusIndex = -1;
+    }
   });
   rawArea.addEventListener('input', renderVisualDirectives);
+  if (rawArea._richEditor) {
+    rawArea._richEditor.setChipActivator((index) => openVisualPanel(index));
+  }
   renderVisualDirectives();
   return tools;
 }
+
 function insertAtCursor(area, text) {
-  const start = area.selectionStart ?? area.value.length;
-  const end = area.selectionEnd ?? area.value.length;
+  const rich = area._richEditor;
+  let start;
+  let end;
+  if (rich) {
+    const sel = rich.getSelectionOffsets();
+    start = sel ? sel.start : area.value.length;
+    end = sel ? sel.end : area.value.length;
+  } else {
+    start = area.selectionStart ?? area.value.length;
+    end = area.selectionEnd ?? area.value.length;
+  }
   const before = area.value.slice(0, start);
   let insert = text;
   if (before && !before.endsWith(' ') && !insert.startsWith(' ') && /^[#@]\(/.test(insert)) {
     // 指令前留一个空格
     insert = ' ' + insert;
+  }
+  if (rich) {
+    rich.insertText(insert);
+    return;
   }
   area.value = before + insert + area.value.slice(end);
   const pos = before.length + insert.length;
@@ -3994,7 +4787,7 @@ function buildWholeTextView(container, opts) {
   modeSel.value = state.splitMode === 'whole' ? 'whole' : 'sentence';
   const maxChk = el('input', { type: 'checkbox' });
   maxChk.checked = Number(state.splitMaxLen) >= 4;
-  const maxNum = el('input', { type: 'number', min: '8', max: '200', step: '1', value: String(Number(state.splitMaxLen) >= 4 ? state.splitMaxLen : 40) });
+  const maxNum = el('input', { type: 'number', min: '8', max: '200', step: '1', value: String(Number(state.splitMaxLen) >= 4 ? state.splitMaxLen : 40), 'data-native-undo': true });
   maxNum.disabled = !maxChk.checked;
   controls.append(modeSel, el('label', { class: 'check' }, maxChk, '过长再分'), maxNum, el('span', { class: 'muted small' }, '字/行'));
   wrap.append(controls);
@@ -4034,10 +4827,12 @@ function buildWholeTextView(container, opts) {
   });
   area.addEventListener('input', () => {
     state.wholeDrafts[draftKey] = area.value;
+    recordHistory('编辑整段正文', { mergeKey: `whole:${draftKey}` });
     updateMeta();
   });
   updateMeta();
-  wrap.append(area, buildDirectiveBar(area, () => {}, getNode(nodeId)?.parameter), meta);
+  const richWrap = createRichTextarea(area, { className: 'whole-rich', placeholder: area.placeholder });
+  wrap.append(richWrap, buildDirectiveBar(area, () => {}, getNode(nodeId)?.parameter), meta);
   if (!quick) {
     wrap.append(el('div', { class: 'whole-warn' },
       '提示：应用会重新生成 raw 的单引号分词与 code 拼音；如需保留手工分词，请切回「单句视图」逐段编辑。'));
@@ -4083,9 +4878,12 @@ function buildWholeTextView(container, opts) {
   const restoreBtn = el('button', { class: 'btn ghost' }, '恢复原文');
   restoreBtn.title = '丢弃未应用的修改，恢复为当前保存的段落';
   restoreBtn.addEventListener('click', () => {
+    const hadDraft = Object.prototype.hasOwnProperty.call(state.wholeDrafts, draftKey);
     delete state.wholeDrafts[draftKey];
     area.value = combinedRawText(arrGet());
+    area._richEditor?.refresh();
     updateMeta();
+    if (hadDraft) recordHistory('恢复整段原文', { forceNew: true });
     toast('已恢复为当前保存的段落', 'ok');
   });
   if (quick) actions.append(applyBtn, restoreBtn);
@@ -4111,7 +4909,7 @@ function appendTextArrayEditor(container, opts) {
     requestAnimationFrame(() => {
       const row = document.getElementById(`${idPrefix}-pair-${p}`);
       row?.scrollIntoView({ block: 'center' });
-      row?.querySelector('.raw-input')?.focus();
+      row?.querySelector('.rich-editor, .raw-input')?.focus();
     });
   });
   topRow.append(addBtn);
@@ -4139,7 +4937,7 @@ function appendTextArrayEditor(container, opts) {
   container.append(topRow);
 
   if (!arr) {
-    container.append(el('div', { class: 'empty-list' }, `这个节点的 ${rawLabel}（text）还没有设置，点「＋ 段落」开始。`));
+    container.append(el('div', { class: 'empty-list' }, `这个节点的 ${rawLabel}（text）还没有设置，点「＋」开始。`));
     return;
   }
 
@@ -4219,7 +5017,8 @@ function appendTextArrayEditor(container, opts) {
       const bodyWrap = el('div', { class: 'sentence-body' });
       const rawArea = el('textarea', { class: 'raw-input', rows: 2, spellcheck: 'false' });
       rawArea.value = raw;
-      bodyWrap.append(el('div', { class: 'field' }, el('label', null, '正文 raw（#(...) 指令 + 单引号分词）'), rawArea));
+      const rawEditor = createRichTextarea(rawArea, { className: 'raw-rich', placeholder: '正文（单引号分词）…' });
+      bodyWrap.append(el('div', { class: 'field' }, el('label', null, '正文（函数显示为图形 · 单引号分词）'), rawEditor));
       bodyWrap.append(buildDirectiveBar(rawArea, () => {
         // input 事件会同步
       }, nodeId && getNode(nodeId)?.parameter));
@@ -4266,6 +5065,7 @@ function appendTextArrayEditor(container, opts) {
           a[2 * p] = res.raw;
           a[2 * p + 1] = res.code;
           rawArea.value = res.raw;
+          rawArea._richEditor?.refresh();
           codeArea.value = res.code;
           updateStats();
           onChange();
@@ -4281,6 +5081,7 @@ function appendTextArrayEditor(container, opts) {
           a[2 * p] = res.raw;
           a[2 * p + 1] = res.code;
           rawArea.value = res.raw;
+          rawArea._richEditor?.refresh();
           codeArea.value = res.code;
           updateStats();
           prevSpan.textContent = readableRaw(res.raw) || res.raw.trim() || '(空行)';
@@ -4498,12 +5299,14 @@ function renderVarsMain() {
   descInput.value = meta.description || (v.builtin ? v.builtin.desc : '');
   descInput.addEventListener('input', () => {
     state.varMeta[name] = { ...(state.varMeta[name] || {}), description: descInput.value };
+    recordHistory('修改变量说明', { mergeKey: `var-desc:${name}` });
     scheduleWorkspaceSave();
   });
   metaSection.append(el('div', { class: 'field' }, el('label', null, '说明'), descInput));
   const initInput = el('input', { type: 'text', value: meta.initial ?? '', placeholder: '例如 0 / true / 空字符串 / 某个默认字符串' });
   initInput.addEventListener('input', () => {
     state.varMeta[name] = { ...(state.varMeta[name] || {}), initial: initInput.value };
+    recordHistory('修改变量初始值', { mergeKey: `var-init:${name}` });
     scheduleWorkspaceSave();
   });
   metaSection.append(el('div', { class: 'field' }, el('label', null, '初始值 / 默认值（备注，不一定在剧本开头赋值）'), initInput));
@@ -4898,7 +5701,7 @@ function issueLocation(issue) {
 
 function issueFieldSelector(field) {
   switch (field) {
-    case 'raw': return '.raw-input';
+    case 'raw': return '.rich-editor, .raw-input';
     case 'code': return '.code-input';
     case 'condition': return '.r-cond, .choice-cond';
     case 'text': return '.choice-text';
@@ -5071,7 +5874,7 @@ function openHelpModal() {
   const body = el('div', { class: 'help-grid' },
     card('快捷键', [
       ['Ctrl + S', '保存 plot.json'],
-      ['Ctrl + Z / Ctrl + Y', '撤回 / 回退（顶栏图标同效，Shift + Ctrl + Z 也可回退）'],
+      ['Ctrl + Z / Ctrl + Y', '撤回 / 回退：涵盖正文、选项、效果、变量、道具、曲库与未应用的整段草稿（Shift + Ctrl + Z 也可回退）'],
       ['Ctrl + K', '查找节点 / 文本'],
       ['Ctrl + D', '复制当前节点'],
       ['Tab', '在标签栏中的面板之间切换（默认：剧情树 / 分词 / 变量 / 问题）'],
@@ -5083,7 +5886,7 @@ function openHelpModal() {
       ['滚轮 / 缩放按钮', '缩放剧情树画布'],
       ['Ctrl + 滚轮 / Ctrl + + - / Ctrl + 0', '缩放当前标签页（每个标签页独立记忆，Ctrl + 0 重置为 100%）'],
       ['拖动标签页 / 标题栏', '标签页左右拖动可重排；拖出标签栏或拖动面板标题栏，可按居中停靠指引停靠到左 / 右 / 底部、放回标签栏或浮动'],
-      ['左上角工具栏', '撤回 / 回退 / 保存 · 预览 / 导入 / 导出 · 重新加载 / 主题 / 帮助（均为图标按钮）'],
+      ['左上角工具栏', '撤回 / 回退 / 保存 · 预览 · 「⋯」更多（导入 / 导出 / 重新加载 / 主题 / 帮助）'],
     ]),
     card('编辑模式', [
       ['快速模式', '只显示正文（整段）、选项与条件、效果，适合不熟悉文档结构的新手快速上手'],
@@ -5102,6 +5905,7 @@ function openHelpModal() {
       ['#(doc,…)', '弹出文档'],
       ['#(get,id)', '获得道具'],
       ['#(msc,N)', '切换背景音乐（0 = 停止）'],
+      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可编辑参数，手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除'],
       ['parameter', '单独的 parameter 块会被替换成节点 parameter 变量值'],
     ]),
     card('整段输入 / 自动分行', [
@@ -5343,7 +6147,8 @@ function renderTokenMain() {
   rawField.append(el('label', null, '原文 raw（含指令与单引号分词）'));
   const rawArea = el('textarea', { rows: 4, spellcheck: 'false', style: { width: '100%' } });
   rawArea.value = raw;
-  rawField.append(rawArea);
+  const rawEditor = createRichTextarea(rawArea, { className: 'token-rich' });
+  rawField.append(rawEditor, buildDirectiveBar(rawArea, () => {}, getNode(seg.nodeId)?.parameter));
   main.append(rawField);
 
   const codeField = el('div', { class: 'field' });
@@ -5480,6 +6285,7 @@ function renderTokenMain() {
       seg.arr[seg.rawIndex] = res.raw;
       seg.arr[seg.codeIndex] = res.code;
       rawArea.value = res.raw;
+      rawArea._richEditor?.refresh();
       codeArea.value = res.code;
       renderPreviewDOM();
       markDirty(); scheduleTreeRender(); scheduleValidate();
@@ -5494,6 +6300,7 @@ function renderTokenMain() {
       seg.arr[seg.rawIndex] = res.raw;
       seg.arr[seg.codeIndex] = res.code;
       rawArea.value = res.raw;
+      rawArea._richEditor?.refresh();
       codeArea.value = res.code;
       renderPreviewDOM();
       markDirty(); scheduleTreeRender(); scheduleValidate();
@@ -5534,7 +6341,7 @@ const DOCK_PANELS = {
 };
 const DOCK_ZONES = ['center', 'left', 'right', 'bottom', 'float'];
 const DOCK_ZONE_LABELS = { center: '标签页', left: '左侧', right: '右侧', bottom: '底部', float: '浮动' };
-const DOCK_DEFAULT_WIDTHS = { left: 300, right: 560, bottom: 220 };
+const DOCK_DEFAULT_WIDTHS = { left: 300, right: 640, bottom: 220 };
 const DOCK_FLOAT_MIN_W = 260;
 const DOCK_FLOAT_MIN_H = 180;
 
@@ -6449,6 +7256,7 @@ async function savePlot() {
       }
       state.dirty = false;
       state.savedHistoryIndex = state.historyIndex;
+      state.savedPlotJson = JSON.stringify(state.data);
       state.savedAt = savedAt;
       updateChrome();
       updateHistoryButtons();
@@ -6459,6 +7267,7 @@ async function savePlot() {
     const res = await fetchJSON('/api/plot', { method: 'POST', body: { data: state.data } });
     state.dirty = false;
     state.savedHistoryIndex = state.historyIndex;
+    state.savedPlotJson = JSON.stringify(state.data);
     state.savedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
     updateChrome();
     updateHistoryButtons();
@@ -7446,6 +8255,9 @@ async function loadPlot() {
     state.searchHits.clear();
     state.issues = [];
     state.dirty = false;
+    state.savedPlotJson = JSON.stringify(state.data);
+    state.savedItemsJson = JSON.stringify(state.itemsData);
+    state.savedMusicJson = JSON.stringify(state.musicData);
     state.loaded = true;
     state.tokens = { nodeId: null, kind: 'text', rtIndex: null, pairIndex: 0, editing: false };
     state.rowOpen.clear();
@@ -7475,7 +8287,7 @@ async function loadPlot() {
 /* --------------------------------------------------------- events */
 
 function closeMenus() {
-  for (const [menuId, btnId] of [['treeMoreMenu', 'btnTreeMore'], ['viewsMenu', 'btnViews']]) {
+  for (const [menuId, btnId] of [['treeMoreMenu', 'btnTreeMore'], ['viewsMenu', 'btnViews'], ['topMoreMenu', 'btnTopMore']]) {
     const menu = document.getElementById(menuId);
     const btn = document.getElementById(btnId);
     if (menu) menu.classList.add('hidden');
@@ -7553,6 +8365,7 @@ function bindEvents() {
 
   // menus
   $('#btnTreeMore').addEventListener('click', (e) => { e.stopPropagation(); toggleMenu('treeMoreMenu', 'btnTreeMore'); });
+  $('#btnTopMore').addEventListener('click', (e) => { e.stopPropagation(); toggleMenu('topMoreMenu', 'btnTopMore'); });
   $('#btnViews').addEventListener('click', (e) => {
     e.stopPropagation();
     renderViewsMenu();
@@ -7747,6 +8560,13 @@ function bindEvents() {
     if (e.target === $('#modalBackdrop')) closeModal();
   });
 
+  document.addEventListener('focusin', (e) => {
+    const target = e.target;
+    if (target && typeof target.value === 'string' && target.matches && target.matches('input, textarea')) {
+      target.dataset.historyBase = target.value;
+    }
+  });
+
   // keyboard
   window.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName || '').toLowerCase();
@@ -7782,7 +8602,11 @@ function bindEvents() {
         return;
       }
     }
-    const inFreeField = inField && e.target.closest && (e.target.closest('.find-box') || e.target.closest('.popover-menu') || e.target.closest('.modal-backdrop'));
+    const activeText = e.target && e.target.matches && e.target.matches('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea');
+    const uncommittedField = activeText && typeof e.target.value === 'string'
+      && e.target.dataset.historyBase !== undefined
+      && e.target.value !== e.target.dataset.historyBase;
+    const inFreeField = inField && e.target.closest && (e.target.closest('.find-box') || e.target.closest('.popover-menu') || e.target.closest('.modal-backdrop') || e.target.closest('[data-native-undo]') || uncommittedField);
     if ((e.ctrlKey || e.metaKey) && !state.modalOpen && !inFreeField) {
       const key = e.key.toLowerCase();
       if (key === 'z' && !e.shiftKey) {
