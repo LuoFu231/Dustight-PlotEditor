@@ -142,6 +142,7 @@ const state = {
   historySeq: 0,
   savedHistoryIndex: -1,
   dock: null,
+  panelZoom: {},
   rowOpen: new Set(),
   randomOpen: new Set(),
   searchHits: new Set(),
@@ -370,6 +371,24 @@ function setTextIfChanged(node, text) {
 
 function setStatus(text) {
   setTextIfChanged($('#statusText'), text);
+}
+
+let statusActivityCount = 0;
+function updateStatusActivity() {
+  const bar = $('#statusbar');
+  if (bar) bar.classList.toggle('is-busy', statusActivityCount > 0);
+}
+function beginActivity(text) {
+  statusActivityCount++;
+  updateStatusActivity();
+  if (text) setStatus(text);
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    statusActivityCount = Math.max(0, statusActivityCount - 1);
+    updateStatusActivity();
+  };
 }
 
 function toast(message, kind = '') {
@@ -722,14 +741,16 @@ handle_request = tokenizer.handle_request
 
 async function staticPinyinRequest(body) {
   const prevStatus = $('#statusText') ? $('#statusText').textContent : '';
-  setStatus('正在加载分词 / 拼音引擎（首次需要数秒）…');
+  const endActivity = beginActivity('正在加载分词 / 拼音引擎（首次需要数秒）…');
   try {
     await ensurePyodide();
+    setStatus('正在生成分词 / 拼音…');
     const res = JSON.parse(pyodideHandler(JSON.stringify(body || {})));
     if (!res.ok) throw new Error(res.error || '生成拼音失败');
     return res;
   } finally {
-    setStatus(prevStatus);
+    endActivity();
+    if (!statusActivityCount && prevStatus) setStatus(prevStatus);
   }
 }
 
@@ -894,6 +915,7 @@ function applyTransform(force = false) {
     world.style.transform = `translate(${x}px, ${y}px) scale(${k})`;
   }
   $('#zoomLabel').textContent = `${Math.round(k * 100)}%`;
+  updatePanelZoomUI();
 }
 
 let viewportSize = null;
@@ -1589,6 +1611,19 @@ function zoomAt(clientX, clientY, factor) {
   state.view.x = sp.x - wp.x * k;
   state.view.y = sp.y - wp.y * k;
   scheduleViewRender();
+}
+
+function zoomTreeByCenter(factor) {
+  const host = $('#treeViewport');
+  if (!host) return;
+  const r = host.getBoundingClientRect();
+  zoomAt(r.left + r.width / 2, r.top + r.height / 2, factor);
+}
+
+function zoomTreeTo(k) {
+  const cur = state.view.k || 1;
+  const target = clamp(k, 0.12, 2.6);
+  zoomTreeByCenter(target / cur);
 }
 
 /* --------------------------------------------------------- minimap */
@@ -2641,15 +2676,23 @@ function lockInspDirSync(ms = 900) {
   lockInspDirSync._t = setTimeout(() => { state.inspectorScrollLock = false; }, ms);
 }
 
+function panelZoomFactorForEl(target) {
+  const wrap = target && target.closest ? target.closest('.panel-zoom-content') : null;
+  if (!wrap || !wrap.style.zoom) return 1;
+  const z = Number(wrap.style.zoom);
+  return Number.isFinite(z) && z > 0 ? z : 1;
+}
+
 function scrollInspectorToSection(key) {
   const sec = document.getElementById(`sec-${key}`);
   const content = $('#inspContent');
   if (!sec || !content) return;
   setInspDirActive(key);
   lockInspDirSync();
+  const z = panelZoomFactorForEl(content);
   const cRect = content.getBoundingClientRect();
   const sRect = sec.getBoundingClientRect();
-  const top = content.scrollTop + (sRect.top - cRect.top);
+  const top = content.scrollTop + (sRect.top - cRect.top) / z;
   content.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
 }
 
@@ -2663,8 +2706,9 @@ function syncInspDirFromScroll() {
   if (atBottom) {
     current = secs[secs.length - 1];
   } else {
+    const z = panelZoomFactorForEl(content);
     const cRect = content.getBoundingClientRect();
-    const threshold = cRect.top + 14;
+    const threshold = cRect.top + 14 * z;
     for (const sec of secs) {
       if (sec.getBoundingClientRect().top <= threshold) current = sec;
       else break;
@@ -4215,7 +4259,9 @@ function openHelpModal() {
       ['Esc', '取消连线 / 关闭菜单或弹窗'],
       ['空格 + 拖拽', '平移画布（右键 / 中键拖拽同效）'],
       ['方向键', '移动选中的节点'],
-      ['滚轮 / 缩放按钮', '缩放画布'],
+      ['滚轮 / 缩放按钮', '缩放剧情树画布'],
+      ['Ctrl + 滚轮 / Ctrl + + - / Ctrl + 0', '缩放当前标签页（每个标签页独立记忆，Ctrl + 0 重置为 100%）'],
+      ['拖动标签页 / 标题栏', '标签页左右拖动可重排；拖出标签栏或拖动面板标题栏，可按居中停靠指引停靠到左 / 右 / 底部、放回标签栏或浮动'],
       ['左上角工具栏', '撤回 / 回退 / 保存 · 预览 / 导入 / 导出 · 重新加载 / 主题 / 帮助（均为图标按钮）'],
     ]),
     card('编辑模式', [
@@ -4276,13 +4322,27 @@ async function fetchJSON(url, options = {}) {
     const body = options.body && typeof options.body === 'string' ? JSON.parse(options.body) : (options.body || {});
     return await staticPinyinRequest(body);
   }
-  const init = { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } };
-  if (options.body && typeof options.body !== 'string') init.body = JSON.stringify(options.body);
-  const res = await fetch(url, init);
-  let data;
-  try { data = await res.json(); } catch (e) { throw new Error(`服务器响应异常（HTTP ${res.status}）`); }
-  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
+  const isPinyin = url === '/api/pinyin';
+  let endActivity = null;
+  let prevStatus = '';
+  if (isPinyin) {
+    prevStatus = $('#statusText') ? $('#statusText').textContent : '';
+    endActivity = beginActivity('正在生成分词 / 拼音…');
+  }
+  try {
+    const init = { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } };
+    if (options.body && typeof options.body !== 'string') init.body = JSON.stringify(options.body);
+    const res = await fetch(url, init);
+    let data;
+    try { data = await res.json(); } catch (e) { throw new Error(`服务器响应异常（HTTP ${res.status}）`); }
+    if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  } finally {
+    if (endActivity) {
+      endActivity();
+      if (!statusActivityCount && prevStatus) setStatus(prevStatus);
+    }
+  }
 }
 
 function collectSegments(nodeId) {
@@ -4662,6 +4722,7 @@ function defaultDockState() {
     panels,
     activeCenter: 'tree',
     activePanel: 'tree',
+    tabOrder: Object.keys(DOCK_PANELS).filter(id => DOCK_PANELS[id].tab),
     widths: { ...DOCK_DEFAULT_WIDTHS },
     floats: {},
   };
@@ -4690,6 +4751,14 @@ function loadDockState() {
       base.activeCenter = obj.activeCenter;
     }
     if (obj.activePanel && DOCK_PANELS[obj.activePanel]) base.activePanel = obj.activePanel;
+    if (Array.isArray(obj.tabOrder)) {
+      const order = [];
+      for (const id of obj.tabOrder) {
+        if (DOCK_PANELS[id] && DOCK_PANELS[id].tab && !order.includes(id)) order.push(id);
+      }
+      for (const id of base.tabOrder) if (!order.includes(id)) order.push(id);
+      base.tabOrder = order;
+    }
     base.widths.left = clamp(base.widths.left, 200, 520);
     base.widths.right = clamp(base.widths.right, 320, 900);
     base.widths.bottom = clamp(base.widths.bottom, 120, 480);
@@ -4715,6 +4784,134 @@ function panelShown(id) {
   if (!DOCK_PANELS[id]) return false;
   if (!state.dock) return true;
   return panelZone(id) !== 'center' || state.dock.activeCenter === id;
+}
+
+/* --------------------------------------------------------- per-panel zoom */
+
+const PANEL_ZOOM_KEY = 'dustightPlotPanelZoom';
+const PANEL_ZOOM_MIN = 0.5;
+const PANEL_ZOOM_MAX = 2.0;
+const PANEL_ZOOM_STEP = 0.1;
+
+function loadPanelZoom() {
+  const out = {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(PANEL_ZOOM_KEY) || '{}');
+    if (raw && typeof raw === 'object') {
+      for (const id of Object.keys(DOCK_PANELS)) {
+        const n = Number(raw[id]);
+        if (Number.isFinite(n)) out[id] = clamp(Math.round(n * 100) / 100, PANEL_ZOOM_MIN, PANEL_ZOOM_MAX);
+      }
+    }
+  } catch (e) { /* ignore broken zoom state */ }
+  return out;
+}
+
+function savePanelZoom() {
+  try { localStorage.setItem(PANEL_ZOOM_KEY, JSON.stringify(state.panelZoom || {})); } catch (e) { /* ignore */ }
+}
+
+function getPanelZoom(id) {
+  if (id === 'tree') return clamp(Number(state.view.k) || 1, 0.12, 2.6);
+  const z = Number(state.panelZoom && state.panelZoom[id]);
+  return clamp(Number.isFinite(z) && z > 0 ? z : 1, PANEL_ZOOM_MIN, PANEL_ZOOM_MAX);
+}
+
+function activeZoomPanelId() {
+  const cur = state.activePanel || state.activeTab || (state.dock && state.dock.activeCenter) || 'tree';
+  return DOCK_PANELS[cur] ? cur : 'tree';
+}
+
+function updatePanelZoomUI() {
+  const label = $('#panelZoomLabel');
+  if (!label) return;
+  const id = activeZoomPanelId();
+  const z = getPanelZoom(id);
+  setTextIfChanged(label, `${Math.round(z * 100)}%`);
+  const host = label.closest('.status-zoom');
+  if (host) host.title = `${DOCK_PANELS[id] ? DOCK_PANELS[id].title : ''}缩放（Ctrl+滚轮 / Ctrl+加减号，Ctrl+0 重置）`;
+}
+
+function applyPanelZoom(id) {
+  if (id === 'tree') { updatePanelZoomUI(); return; }
+  const panel = dockPanelEl(id);
+  const wrap = panel ? panel.querySelector(':scope > .panel-zoom-content') : null;
+  if (wrap) {
+    const z = getPanelZoom(id);
+    wrap.style.zoom = Math.abs(z - 1) < 0.001 ? '' : String(z);
+  }
+  updatePanelZoomUI();
+}
+
+function setPanelZoom(id, value, opts = {}) {
+  if (!DOCK_PANELS[id]) return;
+  if (id === 'tree') {
+    zoomTreeTo(value);
+    updatePanelZoomUI();
+    return;
+  }
+  const z = clamp(Math.round(value * 100) / 100, PANEL_ZOOM_MIN, PANEL_ZOOM_MAX);
+  state.panelZoom[id] = z;
+  applyPanelZoom(id);
+  savePanelZoom();
+  if (!opts.silent) setStatus(`${DOCK_PANELS[id].title} 缩放 ${Math.round(z * 100)}%`);
+}
+
+function adjustPanelZoom(id, delta) {
+  if (!DOCK_PANELS[id]) return;
+  if (id === 'tree') {
+    const cur = state.view.k || 1;
+    zoomTreeTo(Math.round((cur + delta) * 100) / 100);
+    updatePanelZoomUI();
+    return;
+  }
+  setPanelZoom(id, getPanelZoom(id) + delta);
+}
+
+function resetPanelZoom(id) {
+  if (!DOCK_PANELS[id]) return;
+  if (id === 'tree') { zoomTreeTo(1); updatePanelZoomUI(); return; }
+  setPanelZoom(id, 1);
+}
+
+function initPanelZoom() {
+  state.panelZoom = loadPanelZoom();
+  for (const id of Object.keys(DOCK_PANELS)) {
+    if (id === 'tree') continue;
+    const panel = dockPanelEl(id);
+    if (!panel) continue;
+    let wrap = panel.querySelector(':scope > .panel-zoom-content');
+    if (!wrap) {
+      wrap = el('div', { class: 'panel-zoom-content' });
+      const children = Array.from(panel.children).filter(c => !c.classList.contains('panel-titlebar') && !c.classList.contains('panel-float-resize'));
+      for (const child of children) wrap.append(child);
+      panel.append(wrap);
+    }
+    applyPanelZoom(id);
+    panel.addEventListener('wheel', (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      adjustPanelZoom(id, e.deltaY < 0 ? PANEL_ZOOM_STEP : -PANEL_ZOOM_STEP);
+    }, { passive: false });
+  }
+  const treePanel = dockPanelEl('tree');
+  if (treePanel) {
+    treePanel.addEventListener('wheel', (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.target.closest && e.target.closest('#treeViewport')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      adjustPanelZoom('tree', e.deltaY < 0 ? PANEL_ZOOM_STEP : -PANEL_ZOOM_STEP);
+    }, { passive: false });
+  }
+  const zoomOut = $('#btnStatusZoomOut');
+  const zoomIn = $('#btnStatusZoomIn');
+  const zoomReset = $('#btnStatusZoomReset');
+  if (zoomOut) zoomOut.addEventListener('click', () => adjustPanelZoom(activeZoomPanelId(), -PANEL_ZOOM_STEP));
+  if (zoomIn) zoomIn.addEventListener('click', () => adjustPanelZoom(activeZoomPanelId(), PANEL_ZOOM_STEP));
+  if (zoomReset) zoomReset.addEventListener('click', () => resetPanelZoom(activeZoomPanelId()));
+  updatePanelZoomUI();
 }
 
 function ensureFloatRect(id, el) {
@@ -4797,8 +4994,20 @@ function flashPanel(panel) {
   setTimeout(() => panel.classList.remove('panel-focus-flash'), 750);
 }
 
+function applyTabOrder() {
+  const tabsBar = $('#tabs');
+  if (!tabsBar || !state.dock) return;
+  const order = Array.isArray(state.dock.tabOrder) ? state.dock.tabOrder : [];
+  const viewWrap = tabsBar.querySelector('.tab-view-wrap');
+  for (const id of order) {
+    const btn = tabsBar.querySelector(`.tab[data-tab="${id}"]`);
+    if (btn) tabsBar.insertBefore(btn, viewWrap || null);
+  }
+}
+
 function applyDockLayout() {
   if (!state.dock) state.dock = defaultDockState();
+  applyTabOrder();
   const root = $('#dockRoot');
   const centerHost = $('#centerHost');
   const leftArea = $('#dockLeft');
@@ -4879,6 +5088,7 @@ function applyDockLayout() {
   }
   if (centerEmpty) centerEmpty.classList.toggle('hidden', !!active);
   renderViewsMenu();
+  updatePanelZoomUI();
   requestAnimationFrame(() => {
     if (state.loaded) {
       refreshViewportSize();
@@ -5005,32 +5215,138 @@ function startPanelDrag(panelId, startEvent, opts = {}) {
   const floating = panelZone(panelId) === 'float';
   const overlay = $('#dockOverlay');
   const main = $('#main');
+  const tabsBar = $('#tabs');
+  const tabIndicator = $('#tabDropIndicator');
+  const preview = $('#dockPreview');
+  const guide = $('#dockGuide');
+  const hint = $('#dockDropHint');
   const startX = startEvent.clientX, startY = startEvent.clientY;
   const startRect = floating ? ensureFloatRect(panelId, panel) : null;
   const origin = floating ? { left: startRect.left, top: startRect.top } : null;
   let dragging = false;
   let hovered = null;
   let ghost = null;
+  let tabDrop = null;
+  const mainRect = main ? main.getBoundingClientRect() : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  const insideMain = (x, y) => x >= mainRect.left && x <= mainRect.right && y >= mainRect.top && y <= mainRect.bottom;
+  const positionGuide = () => {
+    if (!guide) return;
+    const center = $('#dockCenter');
+    const cr = center ? center.getBoundingClientRect() : mainRect;
+    const gx = clamp(cr.left + cr.width / 2 - mainRect.left, 140, Math.max(140, mainRect.width - 140));
+    const gy = clamp(cr.top + cr.height / 2 - mainRect.top, 140, Math.max(140, mainRect.height - 140));
+    guide.style.left = `${Math.round(gx)}px`;
+    guide.style.top = `${Math.round(gy)}px`;
+  };
+  const updatePreview = (zone) => {
+    if (preview) {
+      if (!zone || zone === 'float') {
+        preview.classList.add('hidden');
+      } else {
+        const w = mainRect.width, h = mainRect.height;
+        let rect = null;
+        if (zone === 'left') rect = { left: 0, top: 0, width: Math.min(320, Math.round(w * 0.3)), height: h };
+        else if (zone === 'right') rect = { left: Math.max(0, w - Math.min(560, Math.round(w * 0.4))), top: 0, width: Math.min(560, Math.round(w * 0.4)), height: h };
+        else if (zone === 'bottom') rect = { left: 0, top: Math.max(0, h - Math.min(260, Math.round(h * 0.36))), width: w, height: Math.min(260, Math.round(h * 0.36)) };
+        else if (zone === 'center') {
+          const center = $('#dockCenter');
+          const cr = center ? center.getBoundingClientRect() : mainRect;
+          const left = Math.max(0, cr.left - mainRect.left);
+          const top = Math.max(0, cr.top - mainRect.top);
+          rect = { left, top, width: Math.max(0, Math.min(w - left, cr.width)), height: Math.max(0, Math.min(h - top, cr.height)) };
+        }
+        if (rect) {
+          preview.style.left = `${Math.round(rect.left)}px`;
+          preview.style.top = `${Math.round(rect.top)}px`;
+          preview.style.width = `${Math.round(rect.width)}px`;
+          preview.style.height = `${Math.round(rect.height)}px`;
+          preview.classList.remove('hidden');
+        } else {
+          preview.classList.add('hidden');
+        }
+      }
+    }
+    if (hint) {
+      if (zone) {
+        hint.classList.add('hidden');
+      } else {
+        hint.textContent = floating ? '拖到上方区域外松开可保持浮动' : '拖到上方区域外松开可浮动为独立窗口';
+        hint.classList.remove('hidden');
+      }
+    }
+  };
   const showOverlay = (show) => {
     if (!overlay) return;
     overlay.classList.toggle('hidden', !show);
-    if (!show) overlay.querySelectorAll('.dock-zone').forEach(z => z.classList.remove('is-hover'));
+    if (show) positionGuide();
+    if (!show) {
+      overlay.querySelectorAll('.dock-zone').forEach(z => z.classList.remove('is-hover'));
+      if (preview) preview.classList.add('hidden');
+      if (hint) hint.classList.add('hidden');
+      hovered = null;
+    }
   };
   const zoneAt = (x, y) => {
-    if (!overlay) return null;
-    const zones = Array.from(overlay.querySelectorAll('.dock-zone'));
-    let found = null;
-    for (const z of zones) {
+    if (!overlay || overlay.classList.contains('hidden')) return null;
+    for (const z of overlay.querySelectorAll('.dock-zone')) {
       const r = z.getBoundingClientRect();
-      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) found = z;
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return z;
     }
-    return found;
+    return null;
   };
-  const mainRect = main ? main.getBoundingClientRect() : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
-  const insideMain = (x, y) => x >= mainRect.left && x <= mainRect.right && y >= mainRect.top && y <= mainRect.bottom;
-  const nearEdge = (x, y) => {
-    const margin = 90;
-    return x <= mainRect.left + margin || x >= mainRect.right - margin || y <= mainRect.top + margin || y >= mainRect.bottom - margin;
+  const tabBarHit = (x, y) => {
+    if (!tabsBar) return false;
+    const r = tabsBar.getBoundingClientRect();
+    return x >= r.left && x <= r.right && y >= r.top - 4 && y <= r.bottom + 10;
+  };
+  const visibleCenterTabs = () => $$('#tabs .tab').filter(btn => !btn.classList.contains('hidden'));
+  const hideTabIndicator = () => {
+    if (tabIndicator) tabIndicator.classList.add('hidden');
+  };
+  const computeTabDrop = (x, y) => {
+    if (!fromTab || !tabsBar || !tabBarHit(x, y)) {
+      hideTabIndicator();
+      return null;
+    }
+    const br = tabsBar.getBoundingClientRect();
+    const others = visibleCenterTabs().filter(btn => btn.dataset.tab !== panelId);
+    let beforeId = null, afterId = null, gapX = br.left + 4;
+    if (others.length) {
+      const idx = others.findIndex(btn => {
+        const r = btn.getBoundingClientRect();
+        return x < r.left + r.width / 2;
+      });
+      if (idx >= 0) {
+        const r = others[idx].getBoundingClientRect();
+        beforeId = others[idx].dataset.tab;
+        gapX = r.left;
+      } else {
+        const last = others[others.length - 1];
+        afterId = last.dataset.tab;
+        gapX = last.getBoundingClientRect().right;
+      }
+    }
+    if (tabIndicator) {
+      tabIndicator.style.left = `${Math.round(gapX - br.left)}px`;
+      tabIndicator.classList.remove('hidden');
+    }
+    return { beforeId, afterId };
+  };
+  const reorderCenterTab = (id, drop) => {
+    if (!state.dock) return;
+    const order = Array.isArray(state.dock.tabOrder) ? state.dock.tabOrder.slice() : Object.keys(DOCK_PANELS).filter(k => DOCK_PANELS[k].tab);
+    const cur = order.indexOf(id);
+    if (cur >= 0) order.splice(cur, 1);
+    let insertAt = order.length;
+    if (drop && drop.beforeId) {
+      const i = order.indexOf(drop.beforeId);
+      if (i >= 0) insertAt = i;
+    } else if (drop && drop.afterId) {
+      const i = order.indexOf(drop.afterId);
+      if (i >= 0) insertAt = i + 1;
+    }
+    order.splice(insertAt, 0, id);
+    state.dock.tabOrder = order;
   };
   const onMove = (ev) => {
     const dx = ev.clientX - startX, dy = ev.clientY - startY;
@@ -5041,29 +5357,36 @@ function startPanelDrag(panelId, startEvent, opts = {}) {
       if (fromTab && opts.sourceEl) opts.sourceEl.classList.add('dragging');
       ghost = el('div', { class: 'dock-drag-ghost' }, DOCK_PANELS[panelId].title);
       document.body.append(ghost);
-      if (!floating) showOverlay(true);
     }
     if (!dragging) return;
     if (ev.cancelable) ev.preventDefault();
     if (ghost) ghost.style.transform = `translate(${Math.round(ev.clientX + 14)}px, ${Math.round(ev.clientY + 12)}px)`;
+    if (fromTab) {
+      tabDrop = computeTabDrop(ev.clientX, ev.clientY);
+      if (tabDrop) {
+        showOverlay(false);
+        hovered = null;
+        return;
+      }
+    }
     if (floating) {
       const rect = state.dock.floats[panelId];
       rect.left = Math.round(clamp(origin.left + dx, 0, Math.max(0, window.innerWidth - rect.width)));
       rect.top = Math.round(clamp(origin.top + dy, 0, Math.max(0, window.innerHeight - rect.height)));
       panel.style.left = `${rect.left}px`;
       panel.style.top = `${rect.top}px`;
-      if (nearEdge(ev.clientX, ev.clientY)) showOverlay(true);
-      else showOverlay(false);
-    } else if (insideMain(ev.clientX, ev.clientY)) {
-      showOverlay(true);
-    } else {
-      showOverlay(false);
     }
-    const z = overlay && !overlay.classList.contains('hidden') ? zoneAt(ev.clientX, ev.clientY) : null;
+    if (insideMain(ev.clientX, ev.clientY)) showOverlay(true);
+    else showOverlay(false);
+    let z = zoneAt(ev.clientX, ev.clientY);
+    if (!z && !fromTab && tabBarHit(ev.clientX, ev.clientY)) {
+      z = overlay ? overlay.querySelector('.dock-zone[data-zone="center"]') : null;
+    }
     if (overlay && !overlay.classList.contains('hidden')) {
       overlay.querySelectorAll('.dock-zone').forEach(node => node.classList.toggle('is-hover', node === z));
     }
     hovered = z ? z.dataset.zone : null;
+    updatePreview(hovered);
   };
   const onUp = (ev) => {
     window.removeEventListener('mousemove', onMove);
@@ -5071,6 +5394,8 @@ function startPanelDrag(panelId, startEvent, opts = {}) {
     document.body.classList.remove('dock-dragging');
     panel.classList.remove('is-drag-source');
     if (fromTab && opts.sourceEl) opts.sourceEl.classList.remove('dragging');
+    hideTabIndicator();
+    const dropZone = hovered;
     showOverlay(false);
     if (ghost) { ghost.remove(); ghost = null; }
     if (!dragging) return;
@@ -5079,10 +5404,32 @@ function startPanelDrag(panelId, startEvent, opts = {}) {
       setTimeout(() => { state.tabDragGuard = false; }, 0);
     }
     const anchor = { x: ev.clientX, y: ev.clientY };
-    if (hovered) {
-      setPanelDock(panelId, hovered, { anchor });
+    if (fromTab) {
+      if (tabDrop) {
+        reorderCenterTab(panelId, tabDrop);
+        if (state.dock.activeCenter !== panelId) {
+          state.dock.activeCenter = panelId;
+          state.activeTab = panelId;
+          state.activePanel = panelId;
+        }
+        applyDockLayout();
+        saveDockState();
+        refreshTabContent(panelId);
+        return;
+      }
+      setPanelDock(panelId, dropZone || 'float', { anchor });
+      return;
+    }
+    if (dropZone) {
+      setPanelDock(panelId, dropZone, { anchor });
     } else if (floating) {
       saveDockState();
+    } else {
+      const own = panel.getBoundingClientRect();
+      const outsideOwn = !(ev.clientX >= own.left - 8 && ev.clientX <= own.right + 8 && ev.clientY >= own.top - 8 && ev.clientY <= own.bottom + 8);
+      if (outsideOwn || Math.hypot(ev.clientX - startX, ev.clientY - startY) > 36) {
+        setPanelDock(panelId, 'float', { anchor });
+      }
     }
   };
   window.addEventListener('mousemove', onMove);
@@ -5100,7 +5447,7 @@ function bindDockEvents() {
       e.preventDefault();
       drag = { startX: e.clientX, startY: e.clientY, start: getStart() };
       split.classList.add('dragging');
-      document.body.classList.add('resizing-dock', axis === 'col' ? 'col' : 'row');
+      document.body.classList.add('resizing-dock', axis === 'col' ? 'resizing-col' : 'resizing-row');
     });
     window.addEventListener('mousemove', (e) => {
       if (!drag) return;
@@ -5110,7 +5457,7 @@ function bindDockEvents() {
       if (!drag) return;
       drag = null;
       split.classList.remove('dragging');
-      document.body.classList.remove('resizing-dock', 'col', 'row');
+      document.body.classList.remove('resizing-dock', 'resizing-col', 'resizing-row');
       saveDockState();
       refreshViewportSize();
       renderMinimap();
@@ -5146,6 +5493,7 @@ function bindDockEvents() {
       state.activePanel = id;
       updateActivePanelStyles();
       renderViewsMenu();
+      updatePanelZoomUI();
       saveDockState();
     }
   }, true);
@@ -5261,26 +5609,26 @@ function serializeForExport(data) {
 
 async function savePlot() {
   if (!state.loaded) return;
-  if (state.staticMode) {
-    const savedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    try {
-      localStorage.setItem(STATIC_PLOT_KEY, JSON.stringify({ data: state.data, savedAt, path: state.path }));
-    } catch (err) {
-      setStatus('保存失败');
-      toast(`保存失败：${err.message}`, 'err');
+  const endActivity = beginActivity('保存中…');
+  try {
+    if (state.staticMode) {
+      const savedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      try {
+        localStorage.setItem(STATIC_PLOT_KEY, JSON.stringify({ data: state.data, savedAt, path: state.path }));
+      } catch (err) {
+        setStatus('保存失败');
+        toast(`保存失败：${err.message}`, 'err');
+        return;
+      }
+      state.dirty = false;
+      state.savedHistoryIndex = state.historyIndex;
+      state.savedAt = savedAt;
+      updateChrome();
+      updateHistoryButtons();
+      setStatus('已保存到浏览器本地');
+      toast('已保存到浏览器本地（导出可下载 plot.json）', 'ok');
       return;
     }
-    state.dirty = false;
-    state.savedHistoryIndex = state.historyIndex;
-    state.savedAt = savedAt;
-    updateChrome();
-    updateHistoryButtons();
-    setStatus('已保存到浏览器本地');
-    toast('已保存到浏览器本地（导出可下载 plot.json）', 'ok');
-    return;
-  }
-  try {
-    setStatus('保存中…');
     const res = await fetchJSON('/api/plot', { method: 'POST', body: { data: state.data } });
     state.dirty = false;
     state.savedHistoryIndex = state.historyIndex;
@@ -5292,6 +5640,8 @@ async function savePlot() {
   } catch (err) {
     setStatus('保存失败');
     toast(`保存失败：${err.message}`, 'err');
+  } finally {
+    endActivity();
   }
 }
 
@@ -6206,8 +6556,8 @@ function renderAllDerived() {
 /* --------------------------------------------------------- load plot */
 
 async function loadPlot() {
+  const endActivity = beginActivity('加载 plot.json…');
   try {
-    setStatus('加载 plot.json…');
     state.staticMode = await detectStaticMode();
     let plot;
     let ws = { layout: {}, varMeta: {} };
@@ -6252,6 +6602,8 @@ async function loadPlot() {
   } catch (err) {
     setStatus('加载失败');
     toast(`加载 plot.json 失败：${err.message}`, 'err');
+  } finally {
+    endActivity();
   }
 }
 
@@ -6405,12 +6757,8 @@ function bindEvents() {
   });
   $('#btnAddNodeEmpty').addEventListener('click', addNodeAtCenter);
   $('#btnAddNode').addEventListener('click', addNodeAtCenter);
-  const zoomByCenter = (factor) => {
-    const r = $('#treeViewport').getBoundingClientRect();
-    zoomAt(r.left + r.width / 2, r.top + r.height / 2, factor);
-  };
-  $('#btnZoomIn').addEventListener('click', () => zoomByCenter(1.2));
-  $('#btnZoomOut').addEventListener('click', () => zoomByCenter(1 / 1.2));
+  $('#btnZoomIn').addEventListener('click', () => zoomTreeByCenter(1.2));
+  $('#btnZoomOut').addEventListener('click', () => zoomTreeByCenter(1 / 1.2));
   $('#btnSetStartEmpty').addEventListener('click', () => {
     if (state.selectedId && getNode(state.selectedId)) {
       state.data.start_node = state.selectedId;
@@ -6530,6 +6878,24 @@ function bindEvents() {
       e.preventDefault();
       savePlot();
       return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !state.modalOpen) {
+      const zkey = e.key;
+      if (zkey === '=' || zkey === '+' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        adjustPanelZoom(activeZoomPanelId(), PANEL_ZOOM_STEP);
+        return;
+      }
+      if (zkey === '-' || zkey === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        adjustPanelZoom(activeZoomPanelId(), -PANEL_ZOOM_STEP);
+        return;
+      }
+      if (zkey === '0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        resetPanelZoom(activeZoomPanelId());
+        return;
+      }
     }
     const inFreeField = inField && e.target.closest && (e.target.closest('.find-box') || e.target.closest('.popover-menu') || e.target.closest('.modal-backdrop'));
     if ((e.ctrlKey || e.metaKey) && !state.modalOpen && !inFreeField) {
@@ -6812,6 +7178,7 @@ async function init() {
   svg.style.height = `${SVG_OFFSET * 2}px`;
   initTooltips();
   initCustomControls();
+  initPanelZoom();
   bindEvents();
   initDockLayout();
   await loadPlot();

@@ -60,6 +60,7 @@
               <button id="btnViews" class="tab-view-btn" title="切换 / 管理面板视图" aria-haspopup="true" aria-expanded="false">视图 <span class="caret"></span></button>
               <div id="viewsMenu" class="popover-menu hidden" role="menu"></div>
             </div>
+            <div id="tabDropIndicator" class="tab-drop-indicator hidden" aria-hidden="true"></div>
           </nav>
           <div id="centerHost" class="dock-center-host">
             <!-- 剧情树 -->
@@ -262,17 +263,26 @@
       <div id="dockBottom" class="dock-area dock-bottom hidden"></div>
     </div>
     <div id="dockOverlay" class="dock-overlay hidden" aria-hidden="true">
-      <div class="dock-zone dock-zone-left" data-zone="left"><span>停靠到左侧</span></div>
-      <div class="dock-zone dock-zone-center" data-zone="center"><span>停靠到标签栏</span></div>
-      <div class="dock-zone dock-zone-right" data-zone="right"><span>停靠到右侧</span></div>
-      <div class="dock-zone dock-zone-bottom" data-zone="bottom"><span>停靠到底部</span></div>
-      <div class="dock-zone dock-zone-float" data-zone="float"><span>浮动窗口（可拉伸）</span></div>
+      <div id="dockPreview" class="dock-preview hidden"></div>
+      <div id="dockGuide" class="dock-guide">
+        <div class="dock-zone dock-zone-top" data-zone="float" title="浮动为独立窗口"><span class="dock-zone-icon icon-dock-float"></span><span class="dock-zone-label">浮动</span></div>
+        <div class="dock-zone dock-zone-left" data-zone="left" title="停靠到左侧"><span class="dock-zone-icon icon-dock-left"></span><span class="dock-zone-label">左侧</span></div>
+        <div class="dock-zone dock-zone-center" data-zone="center" title="加入顶部标签栏"><span class="dock-zone-icon icon-dock-center"></span><span class="dock-zone-label">标签</span></div>
+        <div class="dock-zone dock-zone-right" data-zone="right" title="停靠到右侧"><span class="dock-zone-icon icon-dock-right"></span><span class="dock-zone-label">右侧</span></div>
+        <div class="dock-zone dock-zone-bottom" data-zone="bottom" title="停靠到底部"><span class="dock-zone-icon icon-dock-bottom"></span><span class="dock-zone-label">底部</span></div>
+        <div id="dockDropHint" class="dock-drop-hint hidden"></div>
+      </div>
     </div>
   </main>
 
   <footer id="statusbar">
     <span id="statusText">就绪</span>
     <div class="status-right">
+      <span class="status-zoom" title="当前标签页缩放（Ctrl+滚轮 / Ctrl+加减号，Ctrl+0 重置）">
+        <button id="btnStatusZoomOut" class="status-zoom-btn" type="button" title="缩小当前标签页">−</button>
+        <button id="btnStatusZoomReset" class="status-zoom-label" type="button" title="重置当前标签页缩放"><span id="panelZoomLabel">100%</span></button>
+        <button id="btnStatusZoomIn" class="status-zoom-btn" type="button" title="放大当前标签页">＋</button>
+      </span>
       <span id="cursorPos" class="mono"></span>
       <span id="selInfo" class="mono"></span>
     </div>
