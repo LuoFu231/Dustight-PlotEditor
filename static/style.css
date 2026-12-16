@@ -1389,6 +1389,10 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
   background: var(--vs-bg-selected-hover);
   outline: none;
 }
+.dir-chip.is-unspaced {
+  border-color: var(--vs-warning);
+  box-shadow: inset 0 0 0 1px var(--vs-warning);
+}
 .dir-chip-icon { font-size: 10px; line-height: 1; opacity: .92; }
 .dir-chip-label { line-height: 1; }
 .dir-chip-swatch {
@@ -1412,6 +1416,9 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .dir-inline-editor { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; max-width: 100%; margin: 1px 2px; padding: 2px 4px; vertical-align: middle; border: 1px solid var(--vs-accent); border-radius: var(--vs-radius-sm); background: var(--vs-bg-selected); cursor: default; user-select: text; }
 .dir-inline-head { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .dir-inline-name { color: var(--vs-text-2); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.dir-inline-type { width: auto; height: var(--vs-h-sm); padding: 0 5px; font-size: 11px; }
+.dir-inline-head .vs-select { width: auto; height: var(--vs-h-sm); font-size: 11px; }
+.dir-inline-head .vs-select-trigger { padding: 0 5px 0 6px; gap: 3px; }
 .dir-inline-code { max-width: 140px; overflow: hidden; color: var(--vs-text-3); font: 10px var(--vs-mono); text-overflow: ellipsis; white-space: nowrap; }
 .directive-card-controls { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
 .directive-card-controls select { width: auto; min-width: 88px; max-width: 200px; height: var(--vs-h-sm); padding: 0 5px; font-size: 11px; }
@@ -1434,6 +1441,7 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .choice-top .c-no { font-family: var(--vs-mono); font-size: 10px; color: var(--vs-text-3); width: 16px; }
 .choice-top select.choice-target { flex: 1; min-width: 0; }
 .choice-top .vs-select.choice-target { flex: 1; min-width: 0; }
+.choice-top input.choice-target { flex: 1; min-width: 0; font-family: var(--vs-input-font); }
 .choice-row .choice-text { width: 100%; margin-bottom: 5px; }
 .choice-row .choice-cond { width: 100%; font-family: var(--vs-input-font); font-size: 11.5px; }
 .choice-target.dangling { border-color: var(--vs-error) !important; color: var(--vs-error); }
@@ -1475,6 +1483,25 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .condition-rule > .condition-rule-source { flex: 1 1 120px; min-width: 70px; }
 .condition-rule > .condition-rule-value { flex: 1 1 90px; min-width: 60px; }
 .condition-rule-first { width: 35px; flex: 0 0 35px; color: var(--vs-text-3); font-size: 11px; }
+.scratch-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.scratch-first { color: var(--vs-text-3); font-size: 11px; padding-left: 2px; }
+.scratch-block { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; padding: 3px 5px; border-radius: 10px; border: 1px solid rgba(255,255,255,.08); background: var(--vs-accent-bg); }
+.scratch-field { display: inline-flex; align-items: center; gap: 3px; height: var(--vs-h-sm); padding: 0 7px; border: 1px solid transparent; border-radius: 999px; background: rgba(55,148,255,.24); color: var(--vs-text); font-family: var(--vs-input-font); font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.scratch-field::after { content: '▾'; font-size: 9px; opacity: .7; }
+.scratch-field:hover, .scratch-field.is-open { border-color: var(--vs-accent); background: rgba(55,148,255,.36); }
+.scratch-join { background: var(--vs-warning-bg); color: var(--vs-warning); }
+.scratch-kind { background: var(--vs-success-bg); color: var(--vs-success); }
+.scratch-op { min-width: 44px; justify-content: center; background: rgba(55,148,255,.32); }
+.scratch-neg { background: rgba(255,255,255,.08); color: var(--vs-text-2); }
+.scratch-input { height: var(--vs-h-sm); padding: 0 6px; border: 1px solid var(--vs-border-2); border-radius: 7px; background: var(--vs-bg-input); color: var(--vs-text); font: 11.5px var(--vs-input-font); }
+.scratch-var { width: 120px; }
+.scratch-value { width: 78px; }
+.scratch-item { width: 150px; }
+.scratch-remove { flex: 0 0 auto; }
+.scratch-menu { position: fixed; z-index: 180; display: flex; flex-direction: column; min-width: 88px; padding: 4px; border: 1px solid var(--vs-border-2); border-radius: var(--vs-radius-overlay); background: var(--vs-bg-elevated); box-shadow: var(--vs-shadow); }
+.scratch-menu-item { display: flex; align-items: center; height: var(--vs-h-sm); padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: var(--vs-text); font: 11.5px var(--vs-input-font); text-align: left; cursor: pointer; }
+.scratch-menu-item:hover { background: var(--vs-bg-hover); }
+.scratch-menu-item.is-selected { color: var(--vs-accent-hover); font-weight: 600; }
 .condition-builder-preview { min-width: 0; overflow-wrap: anywhere; color: var(--vs-accent-hover); font: 11px var(--vs-mono); }
 .condition-builder-error { color: var(--vs-error); font-size: 11px; }
 .effect-type-hint { font-size: 10px; color: var(--vs-text-3); }

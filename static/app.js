@@ -878,7 +878,6 @@ function hasItemDefinition(id) {
   return itemList().some(item => item && item.id === id);
 }
 
-let conditionSuggestionId = 0;
 const INVERSE_CONDITION_OP = { '==': '!=', '!=': '==', '>': '<=', '<=': '>', '<': '>=', '>=': '<' };
 
 function splitConditionExpression(expr) {
@@ -957,21 +956,90 @@ function conditionBuilderExpression(rows) {
   }).join(' ');
 }
 
-function makeConditionTools(input) {
-  const listId = `conditionItemList${++conditionSuggestionId}`;
-  input.setAttribute('list', listId);
-  input.title = '可直接输入条件，或使用「图形化编辑」逐项构建';
-  const picker = el('datalist', { id: listId });
-  for (const item of itemList()) {
-    if (!item || typeof item.id !== 'string') continue;
-    const label = `${item.name || item.id} [${item.id}]`;
-    picker.append(
-      el('option', { value: `has_item(${item.id})`, label: `拥有：${label}` }),
-      el('option', { value: `!has_item(${item.id})`, label: `未拥有：${label}` }),
-    );
+let scratchMenuState = null;
+function closeScratchMenu() {
+  if (!scratchMenuState) return;
+  const current = scratchMenuState;
+  scratchMenuState = null;
+  if (typeof current.cleanup === 'function') current.cleanup();
+  current.menu.remove();
+  current.anchor.classList.remove('is-open');
+}
+
+function openScratchMenu(anchor, options, current, onPick) {
+  if (scratchMenuState && scratchMenuState.anchor === anchor) {
+    closeScratchMenu();
+    return;
   }
+  closeScratchMenu();
+  const menu = el('div', { class: 'scratch-menu', role: 'listbox' });
+  for (const option of options) {
+    const item = el('button', {
+      class: 'scratch-menu-item' + (String(option.value) === String(current) ? ' is-selected' : ''),
+      type: 'button', role: 'option',
+    }, option.label);
+    item.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeScratchMenu();
+      onPick(option.value);
+    });
+    menu.append(item);
+  }
+  document.body.append(menu);
+  anchor.classList.add('is-open');
+  const rect = anchor.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  let left = rect.left;
+  let top = rect.bottom + 4;
+  if (left + menuRect.width > window.innerWidth - 8) left = window.innerWidth - menuRect.width - 8;
+  if (left < 8) left = 8;
+  if (top + menuRect.height > window.innerHeight - 8) top = Math.max(8, rect.top - menuRect.height - 4);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  const onDown = (e) => {
+    if (menu.contains(e.target) || anchor.contains(e.target)) return;
+    closeScratchMenu();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeScratchMenu();
+    }
+  };
+  const onScroll = () => closeScratchMenu();
+  document.addEventListener('mousedown', onDown, true);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('scroll', onScroll, true);
+  scratchMenuState = {
+    anchor, menu,
+    cleanup: () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('scroll', onScroll, true);
+    },
+  };
+}
+
+function scratchField(label, options, current, onPick, extraClass, title) {
+  const btn = el('button', {
+    class: `scratch-field ${extraClass || ''}`.trim(),
+    type: 'button',
+    title: title || '',
+  }, label);
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openScratchMenu(btn, options, current, onPick);
+  });
+  return btn;
+}
+
+function makeConditionTools(input) {
+  input.title = '可直接输入条件，或使用「图形化编辑」逐项构建';
   const line = el('div', { class: 'condition-line' }, input,
-    el('button', { class: 'btn small condition-builder-toggle', type: 'button' }, '图形化编辑'), picker);
+    el('button', { class: 'btn small condition-builder-toggle', type: 'button' }, '图形化编辑'));
   const panel = el('div', { class: 'condition-builder', hidden: true });
   const wrapper = el('div', { class: 'condition-tools condition-editor' }, line, panel);
   const toggle = line.querySelector('button');
@@ -1003,6 +1071,7 @@ function makeConditionTools(input) {
   };
 
   const renderBuilder = () => {
+    closeScratchMenu();
     panel.textContent = '';
     if (loadError) panel.append(el('div', { class: 'condition-builder-warning' }, loadError));
     const controls = el('div', { class: 'condition-builder-actions' });
@@ -1022,51 +1091,69 @@ function makeConditionTools(input) {
 
     if (!rows.length) panel.append(el('div', { class: 'condition-builder-empty' }, '没有条件：该选项 / 效果始终可用。'));
     rows.forEach((rule, index) => {
-      const row = el('div', { class: 'condition-rule' });
+      const row = el('div', { class: 'scratch-row' });
       if (index > 0) {
-        const join = opts([{ value: '&&', label: '且' }, { value: '||', label: '或' }], rule.join || '&&');
-        join.title = '与上一条条件的关系';
-        join.addEventListener('change', () => { rule.join = join.value; refreshPreview(); });
-        row.append(join);
+        const joinField = scratchField(
+          (rule.join || '&&') === '||' ? '或' : '且',
+          [{ value: '&&', label: '且' }, { value: '||', label: '或' }],
+          rule.join || '&&',
+          (value) => { rule.join = value; joinField.textContent = value === '||' ? '或' : '且'; refreshPreview(); },
+          'scratch-join', '与上一条条件的连接方式',
+        );
+        row.append(joinField);
       } else {
-        row.append(el('span', { class: 'condition-rule-first' }, '当'));
+        row.append(el('span', { class: 'scratch-first' }, '当'));
       }
-      const kind = opts([
-        { value: 'variable', label: '变量比较' },
-        { value: 'item', label: '道具持有' },
-      ], rule.type);
-      kind.addEventListener('change', () => {
-        rule.type = kind.value;
-        if (rule.type === 'item' && !rule.id) rule.id = itemList()[0]?.id || '';
-        renderBuilder();
-      });
-      row.append(kind);
+      const block = el('div', { class: 'scratch-block' });
+      block.append(scratchField(
+        rule.type === 'item' ? '拥有道具' : '变量',
+        [{ value: 'variable', label: '变量比较' }, { value: 'item', label: '道具持有' }],
+        rule.type,
+        (value) => {
+          rule.type = value;
+          if (rule.type === 'item' && !rule.id) rule.id = itemList()[0]?.id || '';
+          renderBuilder();
+        },
+        'scratch-kind', '选择条件类型',
+      ));
       if (rule.type === 'item') {
         if (!rule.id && itemList().length) rule.id = itemList()[0].id;
-        const itemOptions = itemList().map(item => ({ value: item.id, label: `${item.name || item.id} [${item.id}]` }));
-        if (rule.id && !hasItemDefinition(rule.id)) itemOptions.push({ value: rule.id, label: `${rule.id}（未定义）` });
-        const itemSelect = opts(itemOptions, rule.id, itemOptions.length ? undefined : '请先导入道具表');
-        itemSelect.className = 'condition-rule-source';
-        itemSelect.addEventListener('change', () => { rule.id = itemSelect.value; refreshPreview(); });
-        row.append(itemSelect);
+        const itemInput = el('input', {
+          class: 'scratch-input scratch-item', type: 'text', value: rule.id || '',
+          list: 'itemIdList', placeholder: '搜索道具编号/名称', 'data-native-undo': true,
+        });
+        itemInput.addEventListener('input', () => { rule.id = itemInput.value.trim(); refreshPreview(); });
+        block.append(itemInput);
       } else {
         const variable = el('input', {
-          class: 'condition-rule-source', type: 'text', value: rule.key || '',
-          list: 'varNameList', placeholder: '变量名', 'data-native-undo': true,
+          class: 'scratch-input scratch-var', type: 'text', value: rule.key || '',
+          list: 'varNameList', placeholder: '搜索/输入变量名', 'data-native-undo': true,
         });
-        variable.addEventListener('input', () => { rule.key = variable.value; refreshPreview(); });
-        const op = opts(COND_OPS.map(value => ({ value, label: value })), rule.op || '==');
-        op.addEventListener('change', () => { rule.op = op.value; refreshPreview(); });
-        const value = el('input', { class: 'condition-rule-value', type: 'text', value: rule.value || '', placeholder: '比较值', 'data-native-undo': true });
+        variable.addEventListener('input', () => { rule.key = variable.value.trim(); refreshPreview(); });
+        const opField = scratchField(
+          rule.op || '==',
+          COND_OPS.map(value => ({ value, label: value })),
+          rule.op || '==',
+          (value) => { rule.op = value; opField.textContent = value; refreshPreview(); },
+          'scratch-op', '比较运算符',
+        );
+        const value = el('input', {
+          class: 'scratch-input scratch-value', type: 'text', value: rule.value || '',
+          placeholder: '比较值', 'data-native-undo': true,
+        });
         value.addEventListener('input', () => { rule.value = value.value; refreshPreview(); });
-        row.append(variable, op, value);
+        block.append(variable, opField, value);
       }
-      const negate = opts([{ value: 'false', label: '满足' }, { value: 'true', label: '不满足' }], String(Boolean(rule.negate)));
-      negate.title = '是否取反';
-      negate.addEventListener('change', () => { rule.negate = negate.value === 'true'; refreshPreview(); });
-      const remove = el('button', { class: 'mini-btn', type: 'button', title: '删除条件' }, '✕');
+      const negField = scratchField(
+        rule.negate ? '不满足' : '满足',
+        [{ value: 'false', label: '满足' }, { value: 'true', label: '不满足' }],
+        String(Boolean(rule.negate)),
+        (value) => { rule.negate = value === 'true'; negField.textContent = rule.negate ? '不满足' : '满足'; refreshPreview(); },
+        'scratch-neg', '是否取反',
+      );
+      const remove = el('button', { class: 'mini-btn scratch-remove', type: 'button', title: '删除条件' }, '✕');
       remove.addEventListener('click', () => { rows.splice(index, 1); renderBuilder(); });
-      row.append(negate, remove);
+      row.append(block, negField, remove);
       panel.append(row);
     });
 
@@ -1272,7 +1359,7 @@ function renderItemsView() {
       });
       const conditionInput = el('input', {
         class: 'e-condition-input', type: 'text', value: current.condition || '',
-        placeholder: '执行条件（可留空）；可用 has_item(id)',
+        placeholder: '执行条件（可留空）；如 has_item(id)，或用图形化编辑',
       });
       const conditionMessage = el('div', { class: 'token-mismatch' });
       const conditionWrap = makeConditionTools(conditionInput);
@@ -2770,59 +2857,18 @@ function choiceLabel(i) {
   return i < 26 ? String.fromCharCode(65 + i) : String(i + 1);
 }
 
-let targetSelectTemplate = null;
-let targetSelectTemplateKey = '';
 function buildTargetSelect(ids, toId, dangling, quick = false) {
-  const key = (quick ? 'q:' : 'p:') + ids.join('\u0000');
-  const emptyLabel = quick ? '（不连接下一段）' : '（无目标 / 占位空行）';
-  if (!targetSelectTemplate || targetSelectTemplateKey !== key) {
-    const sel = document.createElement('select');
-    const empty = document.createElement('option');
-    empty.value = '';
-    empty.textContent = emptyLabel;
-    sel.append(empty);
-    for (const nid of ids) {
-      const o = document.createElement('option');
-      o.value = nid;
-      o.textContent = nid;
-      sel.append(o);
-    }
-    targetSelectTemplate = sel;
-    targetSelectTemplateKey = key;
-  }
-  const targetSelect = document.createElement('select');
-  targetSelect.className = 'choice-target inline-select' + (dangling ? ' dangling' : '');
-  targetSelect.title = quick ? '选择点击这个选项后要跳到的剧情节点' : '';
-  const empty = document.createElement('option');
-  empty.value = '';
-  empty.textContent = emptyLabel;
-  targetSelect.append(empty);
-  if (toId) {
-    const cur = document.createElement('option');
-    cur.value = toId;
-    cur.textContent = dangling ? `⚠ 不存在：${toId}` : toId;
-    targetSelect.append(cur);
-  }
-  targetSelect.value = toId || '';
-  let populated = false;
-  const populate = () => {
-    if (populated) return;
-    populated = true;
-    const full = targetSelectTemplate.cloneNode(true);
-    if (dangling) {
-      const o = document.createElement('option');
-      o.value = toId;
-      o.textContent = `⚠ 不存在：${toId}`;
-      full.append(o);
-    }
-    targetSelect.replaceChildren(...full.childNodes);
-    targetSelect.value = toId || '';
-  };
-  targetSelect.addEventListener('mousedown', populate);
-  targetSelect.addEventListener('touchstart', populate, { passive: true });
-  targetSelect.addEventListener('focus', populate);
-  targetSelect.addEventListener('keydown', populate);
-  return targetSelect;
+  const targetInput = el('input', {
+    class: 'choice-target inline-input' + (dangling ? ' dangling' : ''),
+    type: 'text',
+    value: toId || '',
+    list: 'nodeIdList',
+    autocomplete: 'off',
+    placeholder: quick ? '搜索节点 id / 正文，或留空不连接' : '搜索节点 id / 正文（留空 = 占位空行）',
+    title: quick ? '输入关键词搜索并选择点击这个选项后要跳到的剧情节点' : '输入关键词搜索目标节点；留空表示占位空行；不存在的 id 会标红',
+  });
+  targetInput.addEventListener('focus', () => targetInput.select());
+  return targetInput;
 }
 
 function makeSection(title, key, headerExtras = []) {
@@ -3175,7 +3221,7 @@ function renderInspector() {
         const bodyWrap = el('div');
         const condField = el('div', { class: 'field' });
         condField.append(el('label', null, '可用条件（condition，留空 = 总是可用）'));
-        const condInput = el('input', { class: 'r-cond', type: 'text', value: rt.condition || '', placeholder: '例如 times >= 4；输入 has_item( 可选道具' });
+        const condInput = el('input', { class: 'r-cond', type: 'text', value: rt.condition || '',  placeholder: '例如 times >= 4 或 has_item(道具编号)，或用图形化编辑' });
         const condMsg = el('div', { class: 'token-mismatch' });
         const syncCond = () => {
           const err = conditionSyntaxError(condInput.value);
@@ -3254,19 +3300,21 @@ function renderInspector() {
       const top = el('div', { class: 'choice-top' });
       const label = choiceLabel(ci);
       top.append(el('span', { class: 'c-no' }, label));
-      const targetSelect = buildTargetSelect(ids, c.to_id, dangling, quick);
+      const targetInput = buildTargetSelect(ids, c.to_id, dangling, quick);
       const updateRowClasses = () => {
         row.classList.toggle('dangling', Boolean(c.to_id) && !getNode(c.to_id));
         row.classList.toggle('placeholder', !String(c.text || '').trim() && !c.to_id);
-        targetSelect.classList.toggle('dangling', Boolean(c.to_id) && !getNode(c.to_id));
+        targetInput.classList.toggle('dangling', Boolean(c.to_id) && !getNode(c.to_id));
       };
-      targetSelect.addEventListener('change', () => {
-        c.to_id = targetSelect.value;
+      const syncTarget = () => {
+        c.to_id = targetInput.value.trim();
         if (!('text' in c)) c.text = '';
         updateRowClasses();
         markDirty(); scheduleTreeRender(); scheduleValidate();
-      });
-      top.append(targetSelect);
+      };
+      targetInput.addEventListener('input', syncTarget);
+      targetInput.addEventListener('change', syncTarget);
+      top.append(targetInput);
       top.append(
         el('button', { class: 'mini-btn', title: '定位目标节点', disabled: !c.to_id || !getNode(c.to_id), on: { click: () => { if (c.to_id && getNode(c.to_id)) selectNode(c.to_id, { center: true }); } } }, '◎'),
         el('button', { class: 'mini-btn', title: '上移', on: { click: () => { if (ci > 0) { [node.choices[ci - 1], node.choices[ci]] = [node.choices[ci], node.choices[ci - 1]]; markDirty(); scheduleTreeRender(); scheduleValidate(); rerenderInspector(); } } } }, '↑'),
@@ -3295,7 +3343,7 @@ function renderInspector() {
         class: 'choice-cond inline-input',
         type: 'text',
         value: c.condition || '',
-        placeholder: quick ? '显示条件（可留空）；输入 has_item( 可选道具' : '显示条件（可留空），如 times >= 2 && has_item(道具编号)',
+        placeholder: quick ? '显示条件（可留空）；如 times >= 2 或 has_item(道具编号)' : '显示条件（可留空），如 times >= 2 && has_item(道具编号)，或用图形化编辑',
         title: quick ? '只有条件成立时这个选项才会出现；留空表示始终显示' : '',
       });
       const condMsg = el('div', { class: 'token-mismatch' });
@@ -3382,7 +3430,7 @@ function renderInspector() {
         class: 'e-condition-input',
         type: 'text',
         value: eff.condition || '',
-        placeholder: '执行条件（留空 = 总是）；输入 has_item( 可选前置道具',
+        placeholder: '执行条件（留空 = 总是）；如 has_item(道具编号)，或用图形化编辑',
       });
       const condMsg = el('div', { class: 'token-mismatch' });
       const condWrap = makeConditionTools(condInput);
@@ -3771,7 +3819,11 @@ function parseDirectiveSegments(raw) {
   let match;
   while ((match = re.exec(text))) {
     if (match.index > last) out.push({ type: 'text', text: text.slice(last, match.index) });
-    out.push({ type: 'directive', raw: match[0], prefix: match[1], args: match[2] });
+    const next = text[match.index + match[0].length];
+    out.push({
+      type: 'directive', raw: match[0], prefix: match[1], args: match[2],
+      noSpace: Boolean(next) && !/\s/.test(next),
+    });
     last = match.index + match[0].length;
   }
   if (last < text.length) out.push({ type: 'text', text: text.slice(last) });
@@ -3785,13 +3837,13 @@ function createDirectiveChipNode(segment) {
   if (model.icon) children.push(el('span', { class: 'dir-chip-icon' }, model.icon));
   if (model.label) children.push(el('span', { class: 'dir-chip-label' }, model.label));
   return el('span', {
-    class: `dir-chip tone-${model.tone}`,
+    class: `dir-chip tone-${model.tone}${segment.noSpace ? ' is-unspaced' : ''}`,
     contenteditable: 'false',
     tabindex: '0',
     role: 'button',
-    title: `${model.title} · ${segment.raw}（点击编辑）`,
+    title: `${model.title} · ${segment.raw}（点击编辑）${segment.noSpace ? ' · ⚠ 后面缺少空格' : ''}`,
     'aria-label': `${model.title}：${segment.raw}`,
-    dataset: { directiveRaw: segment.raw },
+    dataset: { directiveRaw: segment.raw, noSpace: segment.noSpace ? '1' : '0' },
   }, ...children);
 }
 
@@ -4193,25 +4245,38 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     { value: 'doc', label: '文档显示' }, { value: 'get', label: '获得道具' },
     { value: 'msc', label: '切换音乐' },
   ];
-  const addKind = opts(commandOptions, 'stc');
-  addKind.title = '选择要添加的剧情函数';
+  const directiveDefaultArgs = (name) => {
+    const defaults = {
+      stc: ['stc', '31'], sts: ['sts', '186'], fcl: ['fcl', '255', '255', '255'], bcl: ['bcl', '8', '8', '8'],
+      stl: ['stl', 'l'], cls: ['cls'], fbk: ['fbk'], sgm: ['sgm', '1'], doc: ['doc', 'b'],
+      get: ['get', itemList()[0]?.id ?? ''], msc: ['msc', '0'],
+    };
+    return defaults[name] ? [...defaults[name]] : [name];
+  };
   const addDirective = el('button', {
     class: 'btn small primary',
     type: 'button',
-    title: '添加所选剧情函数',
+    title: '添加剧情函数（在光标处选择类型并填写参数）',
     'aria-label': '添加剧情函数',
   }, '＋');
   addDirective.addEventListener('click', () => {
-    const defaults = {
-      stc: 'stc,31', sts: 'sts,186', fcl: 'fcl,255,255,255', bcl: 'bcl,8,8,8',
-      stl: 'stl,l', cls: 'cls', fbk: 'fbk', sgm: 'sgm,1', doc: 'doc,b',
-      get: `get,${itemList()[0]?.id ?? ''}`, msc: 'msc,0',
-    };
-    insertAtCursor(rawArea, `#(${defaults[addKind.value]}) `);
+    const beforeStart = rawArea._richEditor ? rawArea._richEditor.getSelectionOffsets() : null;
+    const start = beforeStart ? beforeStart.start : (rawArea.selectionStart ?? rawArea.value.length);
+    const before = rawArea.value.slice(0, start);
+    let insert = `#(${directiveDefaultArgs('stc').join(',')}) `;
+    if (before && !/\s$/.test(before)) insert = ' ' + insert;
+    const directiveOffset = before.length + insert.indexOf('#');
+    insertAtCursor(rawArea, insert);
     onChanged();
     focusRawEditor(rawArea);
+    const editor = rawArea._richEditor && rawArea._richEditor.editor;
+    if (!editor) return;
+    const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+    const newIndex = matches.findIndex(match => match.index === directiveOffset);
+    const chips = [...editor.querySelectorAll('.dir-chip')];
+    if (newIndex >= 0 && chips[newIndex]) openInlineDirective(newIndex, chips[newIndex], { focusType: true });
   });
-  bar.append(addKind, addDirective);
+  bar.append(addDirective);
   if (nodeParam) {
     const pbtn = el('button', {
       class: 'btn small',
@@ -4265,16 +4330,17 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       rawArea.dispatchEvent(new Event('input', { bubbles: true }));
     }
   };
-  const createChipFromRaw = (raw) => {
+  const createChipFromRaw = (raw, noSpace) => {
     const open = raw.indexOf('(');
     const close = raw.lastIndexOf(')');
     return createDirectiveChipNode({
       raw,
       prefix: raw.charAt(0),
       args: open >= 0 && close > open ? raw.slice(open + 1, close) : '',
+      noSpace: Boolean(noSpace),
     });
   };
-  const openInlineDirective = (index, chip) => {
+  const openInlineDirective = (index, chip, openOpts = {}) => {
     const editor = rawArea._richEditor && rawArea._richEditor.editor;
     if (!chip || !chip.isConnected || !editor || !editor.contains(chip)) return;
     finishActiveInlineDirective();
@@ -4298,7 +4364,11 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     const head = el('span', { class: 'dir-inline-head' });
     if (model.swatch) head.append(el('span', { class: 'dir-chip-swatch', style: { background: model.swatch } }));
     if (model.icon) head.append(el('span', { class: 'dir-chip-icon' }, model.icon));
-    head.append(el('strong', { class: 'dir-inline-name' }, labels[name] || '未知指令'));
+    const typeSel = opts(commandOptions, commandOptions.some(option => option.value === name) ? name : name);
+    typeSel.className = 'dir-inline-type';
+    typeSel.title = '选择函数类型';
+    head.append(typeSel);
+    try { enhanceSelect(typeSel); } catch (e) { /* ignore */ }
     const codeEl = el('code', { class: 'dir-inline-code' }, match[0]);
     head.append(codeEl);
     const controls = el('span', { class: 'directive-card-controls dir-inline-controls' });
@@ -4332,7 +4402,10 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       activeInlineDirective = null;
       if (typeof session.cleanup === 'function') session.cleanup();
       if (inline.isConnected) {
-        const chipNode = createChipFromRaw(finalRaw);
+        const currentMatches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+        const currentMatch = currentMatches[index];
+        const nextChar = currentMatch ? rawArea.value[currentMatch.index + currentMatch[0].length] : '';
+        const chipNode = createChipFromRaw(finalRaw, Boolean(nextChar) && !/\s/.test(nextChar));
         inline.replaceWith(chipNode);
         if (focusChip) {
           try { chipNode.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
@@ -4345,6 +4418,14 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       try { if (typeof vsClosePopup === 'function') vsClosePopup(); } catch (e) { /* ignore */ }
     };
     const commit = (nextParts) => replaceAt(index, nextParts.join(','), session);
+    typeSel.addEventListener('change', () => {
+      const nextName = typeSel.value;
+      session.flushes = [];
+      commit(directiveDefaultArgs(nextName));
+      finishInline(false);
+      const nextChips = [...editor.querySelectorAll('.dir-chip')];
+      if (nextChips[index]) openInlineDirective(index, nextChips[index]);
+    });
     const addDirective = (match) => {
       const parts = match[2].split(',').map(value => value.trim());
       const name = parts[0];
@@ -4482,10 +4563,18 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
           chip.replaceWith(inline);
           activeInlineDirective = session;
           document.addEventListener('mousedown', onDocMouseDown, true);
-          const focusTarget = controls.querySelector('.vs-select-trigger, input, select, button') || done;
+          const typeTrigger = typeSel.closest('.vs-select')?.querySelector('.vs-select-trigger');
+          const focusTarget = openOpts.focusType
+            ? (typeTrigger || typeSel)
+            : (controls.querySelector('.vs-select-trigger, input, select, button') || done);
           requestAnimationFrame(() => {
-            if (!inline.isConnected) return;
+            if (!inline.isConnected || activeInlineDirective !== session) return;
             try { focusTarget.focus({ preventScroll: true }); } catch (e) { try { focusTarget.focus(); } catch (err) { /* ignore */ } }
+            if (openOpts.focusType && typeTrigger) {
+              requestAnimationFrame(() => {
+                if (inline.isConnected && activeInlineDirective === session) typeTrigger.click();
+              });
+            }
           });
         };
         if (rawArea._richEditor) {
@@ -5453,6 +5542,10 @@ function directiveErrors(raw) {
       out.push({ severity: 'warning', message: `未知指令 ${full}（游戏不会识别，可能当成正文念出来）` });
       continue;
     }
+    const nextCh = raw[m.index + full.length];
+    if (nextCh && !/\s/.test(nextCh)) {
+      out.push({ severity: 'warning', message: `指令 ${full} 后面缺少空格（建议写成 "${full} "，否则会与后文连在一起）` });
+    }
     const args = parts.slice(1);
     const intArg = (s) => /^-?\d+$/.test(s);
     if (name === 'fcl' || name === 'bcl') {
@@ -5978,7 +6071,7 @@ function openHelpModal() {
       ['#(doc,…)', '弹出文档'],
       ['#(get,id)', '获得道具'],
       ['#(msc,N)', '切换背景音乐（0 = 停止）'],
-      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地编辑参数（✓ / Enter / Esc / 点击别处完成），手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除'],
+      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。选项目标节点支持搜索 id 或正文；条件「图形化编辑」采用 Scratch 式拼接字段，变量名和道具编号都可搜索选择'],
       ['parameter', '单独的 parameter 块会被替换成节点 parameter 变量值'],
     ]),
     card('整段输入 / 自动分行', [
@@ -8095,9 +8188,11 @@ function vsOpenComboMenu(input, filterByValue) {
     const contains = [];
     for (const v of all) {
       const lv = v.toLowerCase();
+      const lab = String(labels.get(v) || '').toLowerCase();
       if (lv === q) exact.push(v);
       else if (lv.startsWith(q)) starts.push(v);
-      else if (lv.includes(q)) contains.push(v);
+      else if (lab.startsWith(q)) starts.push(v);
+      else if (lv.includes(q) || lab.includes(q)) contains.push(v);
     }
     const byLen = (a, b) => a.length - b.length || a.localeCompare(b);
     starts.sort(byLen);
@@ -8267,7 +8362,22 @@ function refreshDatalists() {
     document.body.append(nodeList);
   }
   nodeList.textContent = '';
-  for (const id of nodeIds()) nodeList.append(el('option', { value: id }));
+  for (const id of nodeIds()) {
+    const node = getNode(id);
+    const preview = node ? nodeTextPreview(node, 24) : '';
+    nodeList.append(el('option', { value: id, label: preview ? `${id} · ${preview}` : id }));
+  }
+
+  let itemListEl = document.getElementById('itemIdList');
+  if (!itemListEl) {
+    itemListEl = el('datalist', { id: 'itemIdList' });
+    document.body.append(itemListEl);
+  }
+  itemListEl.textContent = '';
+  for (const item of itemList()) {
+    if (!item || typeof item.id !== 'string') continue;
+    itemListEl.append(el('option', { value: item.id, label: `${item.name || item.id} [${item.id}]` }));
+  }
 
   let varList = document.getElementById('varNameList');
   if (!varList) {
@@ -8276,7 +8386,10 @@ function refreshDatalists() {
   }
   varList.textContent = '';
   const names = new Set([...Object.keys(BUILTIN_VARS), ...analyzeVariables().byName.keys()]);
-  for (const name of [...names].sort()) varList.append(el('option', { value: name }));
+  for (const name of [...names].sort()) {
+    const desc = (BUILTIN_VARS[name] && BUILTIN_VARS[name].desc) || state.varMeta[name]?.description || '';
+    varList.append(el('option', { value: name, label: desc ? `${name} · ${desc}` : name }));
+  }
 }
 
 function renderAllDerived() {
