@@ -4201,9 +4201,24 @@ function createRichTextarea(textarea, opts = {}) {
     if (preserved) setRichSelectionByRawOffsets(editor, preserved.start, preserved.end);
   };
   editor.addEventListener('compositionstart', () => { composing = true; });
-  editor.addEventListener('compositionend', () => {
+  editor.addEventListener('compositionend', (e) => {
     composing = false;
     syncFromEditor();
+    const committed = typeof e.data === 'string' ? e.data : '';
+    if (hashHandler && committed.endsWith('#')) {
+      const range = getRichSelectionOffsets(editor);
+      const raw = textarea.value;
+      const pos = range ? range.end : raw.length;
+      if (range && range.start === range.end && pos > 0 && raw[pos - 1] === '#') {
+        textarea.value = raw.slice(0, pos - 1) + raw.slice(pos);
+        editor.classList.toggle('is-empty', !textarea.value);
+        renderRichEditor(editor, textarea.value);
+        editor.focus({ preventScroll: true });
+        setRichSelectionByRawOffsets(editor, pos - 1);
+        hashHandler();
+        return;
+      }
+    }
     if (containsEditableDirectiveText(editor)) {
       clearTimeout(convertTimer);
       convertTimer = setTimeout(maybeConvertTypedDirectives, 0);
@@ -6228,7 +6243,7 @@ function openHelpModal() {
       ['#(doc,…)', '弹出文档'],
       ['#(get,id)', '获得道具'],
       ['#(msc,N)', '切换背景音乐（0 = 停止）'],
-      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 或正文里手动输入 # 都会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。函数编辑时按 Backspace 会放弃并恢复原文；条件文字表达式在图形编辑上方并双向同步，图形编辑采用 Scratch 式拼接，支持分组 / 拆组；剧情 effects 与消耗品效果均使用 Scratch 风格积木编辑，无值操作不显示值控件。'],
+      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 或正文里手动输入半角 #（包括中文输入法）都会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。函数编辑时按 Backspace 会放弃并恢复原文；条件文字表达式在图形编辑上方并双向同步，图形编辑采用 Scratch 式拼接，支持分组 / 拆组；剧情 effects 与消耗品效果均使用 Scratch 风格积木编辑，无值操作不显示值控件。'],
       ['parameter', '单独的 parameter 块会被替换成节点 parameter 变量值'],
     ]),
     card('整段输入 / 自动分行', [
