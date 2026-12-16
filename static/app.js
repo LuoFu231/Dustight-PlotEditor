@@ -479,6 +479,8 @@ function conditionSyntaxError(expr) {
       if (depth < 0) return '右括号多了一个';
     }
   }
+  return conditionSyntaxErrorAfterBalance(s, depth);
+}
 
 function musicTracks() {
   return Array.isArray(state.musicData?.tracks) ? state.musicData.tracks : [];
@@ -664,6 +666,8 @@ function exportMusic() {
     toast(`导出 music.json 失败：${err.message}`, 'err');
   }
 }
+
+function conditionSyntaxErrorAfterBalance(s, depth) {
   if (depth !== 0) return '括号没有配对';
   for (const orTerm of splitTopJS(s, '||')) {
     if (!orTerm) return '|| 有一边是空的';
@@ -6161,14 +6165,24 @@ function openImportModal() {
       : '导入一个 plot.json（不会立刻覆盖磁盘文件；导入后请检查并在需要时点「保存」写回当前目标文件）。'),
     el('label', { class: 'field-label' }, '选择文件'),
   );
-  const fileInput = el('input', { type: 'file', accept: '.json,application/json' });
-  body.append(fileInput);
+  const fileInput = el('input', { class: 'file-picker-input', type: 'file', accept: '.json,application/json', 'aria-label': '选择 plot.json 文件' });
+  const fileName = el('span', { class: 'file-picker-name' }, '未选择文件');
+  const filePicker = el('div', { class: 'file-picker' },
+    el('label', { class: 'btn file-picker-button' },
+      el('span', { class: 'css-icon icon-import', 'aria-hidden': 'true' }),
+      el('span', null, '选择 JSON 文件'),
+      fileInput,
+    ),
+    fileName,
+  );
+  body.append(filePicker);
   body.append(el('label', { class: 'field-label' }, '或直接粘贴 plot.json 内容'));
   const area = el('textarea', { placeholder: '{\n  "start_node": "...",\n  "nodes": { ... }\n}' });
   body.append(area);
   fileInput.addEventListener('change', () => {
     const f = fileInput.files && fileInput.files[0];
     if (!f) return;
+    fileName.textContent = f.name;
     const reader = new FileReader();
     reader.onload = () => { area.value = String(reader.result || ''); };
     reader.readAsText(f, 'utf-8');

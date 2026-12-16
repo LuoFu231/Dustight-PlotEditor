@@ -498,6 +498,12 @@ input[type=radio]:disabled { opacity: .45; cursor: default; }
 .btn.active { background: var(--vs-bg-selected); border-color: var(--vs-accent); color: var(--vs-text); }
 .btn.icon-btn .css-icon { width: 15px; height: 15px; }
 .btn:disabled .css-icon { opacity: .55; }
+.file-picker { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; }
+.file-picker-button { position: relative; flex: none; overflow: hidden; }
+.file-picker-button .css-icon { width: 14px; height: 14px; }
+.file-picker-input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+.file-picker-name { min-width: 0; overflow: hidden; color: var(--vs-text-3); text-overflow: ellipsis; white-space: nowrap; }
+.file-picker-button:focus-within { outline: 1px solid var(--vs-accent); outline-offset: 2px; }
 
 /* ================= Tabs (VS2026 .vs-tabs) ================= */
 #tabs, .vs-tabs {
