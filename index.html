@@ -21,7 +21,7 @@
         <button id="btnUndo" class="btn ghost icon-btn" title="撤回 (Ctrl+Z)" aria-label="撤回" disabled><span class="css-icon icon-undo"></span></button>
         <button id="btnRedo" class="btn ghost icon-btn" title="回退 / 重做 (Ctrl+Y)" aria-label="回退" disabled><span class="css-icon icon-redo"></span></button>
         <span class="vs-toolbar__sep" aria-hidden="true"></span>
-        <button id="btnSave" class="btn primary icon-btn" title="保存到 plot.json (Ctrl+S)" aria-label="保存"><span class="css-icon icon-save"></span></button>
+        <button id="btnSave" class="btn primary icon-btn" title="保存剧情与道具 (Ctrl+S)" aria-label="保存"><span class="css-icon icon-save"></span></button>
         <span class="vs-toolbar__sep" aria-hidden="true"></span>
         <button id="btnPreview" class="btn ghost icon-btn" title="预览节点（模拟游戏内播放）" aria-label="预览节点"><span class="css-icon icon-preview"></span></button>
         <button id="btnImport" class="btn ghost icon-btn" title="导入 plot.json" aria-label="导入 plot.json"><span class="css-icon icon-import"></span></button>
@@ -187,6 +187,38 @@
         <div class="vars-main" id="varsMain">
           <div class="empty-panel">在左侧选择一个变量查看类型、引用和说明。</div>
         </div>
+      </div>
+    </section>
+
+    <!-- 道具管理 -->
+    <section id="view-items" class="view dock-panel" data-panel="items">
+      <div class="panel-titlebar" data-drag-panel="items">
+        <span class="panel-grip" aria-hidden="true"></span>
+        <span class="panel-title">道具管理</span>
+        <span class="panel-dock-tag" data-dock-tag></span>
+        <span class="spacer"></span>
+        <button class="panel-icon-btn" data-panel-action="float" title="浮动 / 停靠"><span class="css-icon icon-float"></span></button>
+        <button class="panel-icon-btn" data-panel-action="tab" title="放回标签栏"><span class="css-icon icon-tab"></span></button>
+      </div>
+      <div class="items-layout">
+        <aside class="items-side">
+          <div class="panel-head">
+            <h2>道具表 <span id="itemCount" class="pill">0</span></h2>
+            <p class="muted small">编辑 assets/data/items.json；道具编号会被剧情指令、效果与条件引用。</p>
+          </div>
+          <div class="field"><input id="itemFilter" type="text" placeholder="筛选编号 / 名称 / 类型"></div>
+          <div class="row gap wrap item-toolbar">
+            <button id="btnItemAdd" class="btn primary small">＋ 新道具</button>
+            <button id="btnItemSave" class="btn small">保存</button>
+            <button id="btnItemImport" class="btn small">导入</button>
+            <button id="btnItemExport" class="btn small">导出</button>
+            <input id="itemFileInput" type="file" accept=".json,application/json" class="hidden">
+          </div>
+          <div id="itemList" class="item-list"></div>
+        </aside>
+        <main id="itemMain" class="items-main">
+          <div class="empty-panel">选择道具查看和编辑属性，或新增道具。</div>
+        </main>
       </div>
     </section>
 

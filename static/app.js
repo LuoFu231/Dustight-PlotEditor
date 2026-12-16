@@ -18,6 +18,7 @@ const SCRIPT_BASE_URL = (() => {
   return new URL('static/', location.href);
 })();
 const STATIC_PLOT_KEY = 'dustightPlotStaticPlot';
+const STATIC_ITEMS_KEY = 'dustightPlotStaticItems';
 const STATIC_WORKSPACE_KEY = 'dustightPlotStaticWorkspace';
 const PYODIDE_VERSION = '0.27.7';
 const PYODIDE_CDN = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
@@ -99,6 +100,9 @@ const DIRECTIVE_PRESETS = [
 
 const state = {
   data: { nodes: {}, start_node: '' },
+  itemsData: { items: [] },
+  itemsDirty: false,
+  selectedItemIndex: -1,
   path: '',
   absPath: '',
   savedAt: '',
@@ -401,7 +405,7 @@ function toast(message, kind = '') {
 function updateChrome() {
   const count = Object.keys(state.data.nodes || {}).length;
   setTextIfChanged($('#nodeCount'), `${count} 节点`);
-  $('#dirtyBadge').classList.toggle('hidden', !state.dirty);
+  $('#dirtyBadge').classList.toggle('hidden', !state.dirty && !state.itemsDirty);
   setTextIfChanged($('#saveAt'), state.savedAt ? `上次保存 ${state.savedAt}` : '');
   let errors = 0, warnings = 0;
   for (const it of state.issues) {
@@ -486,6 +490,8 @@ function conditionSyntaxError(expr) {
         if (inner) return inner;
         continue;
       }
+      if (/^!?has_item\s*\(\s*"[A-Za-z0-9_-]+"\s*\)$/.test(t)) continue;
+      if (t.includes('has_item')) return '道具条件格式应为 has_item("道具编号") 或 !has_item("道具编号")';
       const m = t.match(/^(\S+)\s+(\S+)\s*(.*)$/);
       if (!m) {
         if (!t.trim()) return '缺少变量名';
@@ -501,6 +507,217 @@ function conditionSyntaxError(expr) {
     }
   }
   return null;
+}
+
+function conditionItemIds(expr) {
+  return [...String(expr || '').matchAll(/!?has_item\s*\(\s*"([A-Za-z0-9_-]+)"\s*\)/g)].map(m => m[1]);
+}
+
+function itemList() {
+  return Array.isArray(state.itemsData?.items) ? state.itemsData.items : [];
+}
+
+function hasItemDefinition(id) {
+  return itemList().some(item => item && item.id === id);
+}
+
+function makeItemConditionPicker(input) {
+  const picker = el('select', { title: '插入拥有 / 未拥有道具条件' });
+  picker.append(el('option', { value: '' }, '＋ 道具条件…'));
+  for (const item of itemList()) {
+    if (!item || typeof item.id !== 'string') continue;
+    const label = `${item.name || item.id} [${item.id}]`;
+    picker.append(
+      el('option', { value: `has_item("${item.id}")` }, `拥有：${label}`),
+      el('option', { value: `!has_item("${item.id}")` }, `未拥有：${label}`),
+    );
+  }
+  picker.addEventListener('change', () => {
+    if (!picker.value) return;
+    const condition = picker.value;
+    const before = input.value.trim();
+    input.value = before ? `${before} && ${condition}` : condition;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    picker.value = '';
+  });
+  return picker;
+}
+
+function validateItemsData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.items)) {
+    throw new Error('items.json 顶层需要包含 items 数组');
+  }
+  const ids = new Set();
+  for (const [index, item] of data.items.entries()) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`items[${index}] 必须是对象`);
+    if (typeof item.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(item.id)) throw new Error(`items[${index}].id 必须由字母、数字、下划线或连字符组成`);
+    if (ids.has(item.id)) throw new Error(`道具编号重复：${item.id}`);
+    ids.add(item.id);
+    for (const field of ['type', 'name', 'desc']) {
+      if (item[field] !== undefined && typeof item[field] !== 'string') throw new Error(`items[${index}].${field} 必须是字符串`);
+    }
+    if (item.box !== undefined && typeof item.box !== 'boolean') throw new Error(`items[${index}].box 必须是布尔值`);
+    if (item.doc !== undefined && (!Array.isArray(item.doc) || !item.doc.every(line => typeof line === 'string'))) {
+      throw new Error(`items[${index}].doc 必须是字符串数组`);
+    }
+  }
+  return data;
+}
+
+function markItemsDirty() {
+  state.itemsDirty = true;
+  updateChrome();
+  const saveButton = $('#btnItemSave');
+  if (saveButton) saveButton.classList.add('primary');
+  scheduleValidate();
+}
+
+function renderItemsView() {
+  const list = $('#itemList');
+  const main = $('#itemMain');
+  if (!list || !main) return;
+  const items = itemList();
+  setTextIfChanged($('#itemCount'), String(items.length));
+  list.textContent = '';
+  const filter = ($('#itemFilter')?.value || '').trim().toLowerCase();
+  const visible = items.map((item, index) => ({ item, index })).filter(({ item }) =>
+    !filter || [item.id, item.name, item.type].some(value => String(value || '').toLowerCase().includes(filter)));
+  if (!visible.length) list.append(el('div', { class: 'empty-list' }, items.length ? '没有匹配的道具。' : '道具表为空；导入 items.json 或新增道具。'));
+  for (const { item, index } of visible) {
+    const row = el('button', { class: 'item-list-row' + (state.selectedItemIndex === index ? ' active' : ''), type: 'button', dataset: { itemIndex: String(index) } },
+      el('span', { class: 'item-list-id' }, item.id),
+      el('span', { class: 'item-list-name' }, item.name || '(未命名)'),
+      item.box ? el('span', { class: 'pill' }, '盒') : null,
+    );
+    row.addEventListener('click', () => {
+      state.selectedItemIndex = index;
+      renderItemsView();
+    });
+    list.append(row);
+  }
+
+  main.textContent = '';
+  const selected = items[state.selectedItemIndex];
+  if (!selected) {
+    main.append(el('div', { class: 'empty-panel' }, '选择道具查看和编辑属性，或新增道具。'));
+    return;
+  }
+  const head = el('div', { class: 'item-edit-head' },
+    el('h2', null, selected.name || '未命名道具'),
+    el('span', { class: 'pill' }, `编号 ${selected.id}`),
+    el('span', { class: 'spacer' }),
+    el('button', { class: 'btn small danger' }, '删除道具'),
+  );
+  head.querySelector('button').addEventListener('click', async () => {
+    if (!await askConfirm('删除道具', `删除「${selected.name || selected.id}」后，引用它的 #(get)、get effect 与 has_item 条件将无法生效。确定删除？`, '删除道具', true)) return;
+    items.splice(state.selectedItemIndex, 1);
+    state.selectedItemIndex = Math.min(state.selectedItemIndex, items.length - 1);
+    markItemsDirty();
+    renderItemsView();
+  });
+  main.append(head);
+  const grid = el('div', { class: 'item-edit-grid' });
+  const addInput = (label, key, value, options = {}) => {
+    const control = options.multiline ? el('textarea', { class: options.class || '', rows: options.rows || 3 }) : el('input', { type: 'text', value: value ?? '' });
+    if (options.multiline) control.value = value ?? '';
+    if (options.readOnly) {
+      control.readOnly = true;
+      control.title = '编号创建后固定，避免破坏剧情与条件中的引用。';
+    }
+    control.addEventListener('input', () => {
+      const next = options.multiline ? control.value.split(/\r\n|\r|\n/) : control.value;
+      selected[key] = options.multiline && control.value === '' ? [] : next;
+      if (key === 'name') {
+        head.querySelector('h2').textContent = selected.name || '未命名道具';
+        const rowName = list.querySelector(`[data-item-index="${state.selectedItemIndex}"] .item-list-name`);
+        if (rowName) rowName.textContent = selected.name || '(未命名)';
+      }
+      markItemsDirty();
+    });
+    grid.append(el('div', { class: `field${options.full ? ' full' : ''}` }, el('label', null, label), control));
+  };
+  addInput('编号（固定）', 'id', selected.id, { readOnly: true });
+  addInput('类型', 'type', selected.type || '');
+  addInput('名称', 'name', selected.name || '');
+  addInput('描述', 'desc', selected.desc || '', { multiline: true, rows: 4, full: true, class: 'item-desc' });
+  const box = el('input', { type: 'checkbox', checked: Boolean(selected.box) });
+  box.addEventListener('change', () => {
+    if (box.checked) selected.box = true;
+    else delete selected.box;
+    const badge = head.querySelector('.pill');
+    markItemsDirty();
+    renderItemsView();
+    state.selectedItemIndex = items.indexOf(selected);
+  });
+  grid.append(el('div', { class: 'field' }, el('label', null, '卡牌盒道具'), el('label', { class: 'item-check' }, box, '标记为卡牌盒')));
+  addInput('文档全文（每行一条；留空表示非文档）', 'doc', Array.isArray(selected.doc) ? selected.doc.join('\n') : '', { multiline: true, rows: 8, full: true });
+  main.append(grid);
+}
+
+function addItem() {
+  const used = new Set(itemList().map(item => item.id));
+  let id = 1;
+  while (used.has(String(id))) id++;
+  itemList().push({ id: String(id), type: '物品', name: '新道具', desc: '' });
+  state.selectedItemIndex = itemList().length - 1;
+  markItemsDirty();
+  renderItemsView();
+}
+
+async function saveItems() {
+  if (!state.loaded || !state.itemsDirty) return true;
+  const endActivity = beginActivity('保存道具表…');
+  try {
+    validateItemsData(state.itemsData);
+    if (state.staticMode) {
+      localStorage.setItem(STATIC_ITEMS_KEY, JSON.stringify({ data: state.itemsData, savedAt: new Date().toISOString() }));
+      setStatus('道具表已保存到浏览器本地');
+    } else {
+      const result = await fetchJSON('/api/items', { method: 'POST', body: { data: state.itemsData } });
+      setStatus(`已保存到 ${result.path}`);
+    }
+    state.itemsDirty = false;
+    updateChrome();
+    $('#btnItemSave')?.classList.remove('primary');
+    toast(state.staticMode ? '道具表已保存到浏览器本地；导出可下载 items.json' : '已保存 assets/data/items.json', 'ok');
+    return true;
+  } catch (err) {
+    setStatus('道具表保存失败');
+    toast(`保存道具表失败：${err.message}`, 'err');
+    return false;
+  } finally {
+    endActivity();
+  }
+}
+
+async function importItemsFile(file) {
+  if (!file) return;
+  try {
+    let text = await file.text();
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    state.itemsData = validateItemsData(JSON.parse(text));
+    state.selectedItemIndex = state.itemsData.items.length ? 0 : -1;
+    markItemsDirty();
+    renderItemsView();
+    toast(`已导入 ${state.itemsData.items.length} 件道具`, 'ok');
+  } catch (err) {
+    toast(`导入 items.json 失败：${err.message}`, 'err');
+  }
+}
+
+function exportItems() {
+  try {
+    const text = serializeForExport(state.itemsData);
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+    const link = el('a', { href: url, download: 'items.json' });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('已下载 items.json', 'ok');
+  } catch (err) {
+    toast(`导出 items.json 失败：${err.message}`, 'err');
+  }
 }
 
 function extractConditionVars(expr) {
@@ -675,6 +892,19 @@ async function loadStaticPlot() {
   }
   if (!res.ok) throw new Error(`无法读取站点根目录的 plot.json（HTTP ${res.status}）`);
   return { data: await res.json(), path: 'plot.json', absPath: '', savedAt: '' };
+}
+
+async function loadStaticItems() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STATIC_ITEMS_KEY) || 'null');
+    if (saved && saved.data) return validateItemsData(saved.data);
+  } catch (err) {
+    throw new Error(`读取浏览器本地道具表失败：${err.message}`);
+  }
+  const res = await fetch(new URL('../items.json', SCRIPT_BASE_URL), { cache: 'no-store' });
+  if (res.status === 404) return { items: [] };
+  if (!res.ok) throw new Error(`无法读取 items.json（HTTP ${res.status}）`);
+  return validateItemsData(await res.json());
 }
 
 function updatePathUI() {
@@ -2255,7 +2485,7 @@ function renderInspector() {
         const bodyWrap = el('div');
         const condField = el('div', { class: 'field' });
         condField.append(el('label', null, '可用条件（condition，留空 = 总是可用）'));
-        const condInput = el('input', { class: 'r-cond', type: 'text', value: rt.condition || '', placeholder: '例如 times >= 4 && is_game_1_win == true' });
+        const condInput = el('input', { class: 'r-cond', type: 'text', value: rt.condition || '', placeholder: '例如 times >= 4 或 has_item("1")' });
         const condMsg = el('div', { class: 'token-mismatch' });
         const syncCond = () => {
           const err = conditionSyntaxError(condInput.value);
@@ -2268,7 +2498,8 @@ function renderInspector() {
           markDirty(); scheduleTreeRender(); scheduleValidate();
         });
         syncCond();
-        condField.append(condInput, condMsg);
+        const condTools = el('div', { class: 'condition-tools' }, condInput, makeItemConditionPicker(condInput));
+        condField.append(condTools, condMsg);
         bodyWrap.append(condField);
         appendTextArrayEditor(bodyWrap, {
           nodeId: id,
@@ -2374,7 +2605,7 @@ function renderInspector() {
         class: 'choice-cond inline-input',
         type: 'text',
         value: c.condition || '',
-        placeholder: quick ? '显示条件（可留空），例如 times >= 2' : '显示条件（可留空），如 times >= 2 && flag == true',
+        placeholder: quick ? '显示条件（可留空），例如 times >= 2 或 has_item("1")' : '显示条件（可留空），如 times >= 2 && has_item("1")',
         title: quick ? '只有条件成立时这个选项才会出现；留空表示始终显示' : '',
       });
       const condMsg = el('div', { class: 'token-mismatch' });
@@ -2389,7 +2620,7 @@ function renderInspector() {
         markDirty(); scheduleTreeRender(); scheduleValidate();
       });
       syncCond();
-      row.append(condInput, condMsg);
+      row.append(el('div', { class: 'condition-tools' }, condInput, makeItemConditionPicker(condInput)), condMsg);
       choicesSec._content.append(row);
     });
   }
@@ -2409,12 +2640,12 @@ function renderInspector() {
     });
   }
   effectsSec._content.append(makeHintDetails(quick
-    ? '进入这段剧情时修改变量：例如「设置 flag 为 true」或「增加 times 1」。'
-    : 'set：赋值（字符串值等于已有变量名时会复制那个变量）；add：数字相加 / 字符串拼接；sub：数字相减；toggle：布尔取反。'));
+    ? '进入这段剧情时修改变量或获得道具；可填写条件，让效果仅在条件成立时执行。'
+    : 'set：赋值；add：增加 / 拼接；sub：减少；toggle：布尔取反；get：获得道具。条件留空时总是执行。'));
   if (!Array.isArray(node.effects) || node.effects.length === 0) {
     effectsSec._content.append(el('div', { class: 'empty-list' }, quick
-      ? '还没有效果（进入这段剧情时不改变任何变量）。'
-      : '没有 effects（进入该节点时不会改变量）。'));
+      ? '还没有效果（进入这段剧情时不修改变量或发放道具）。'
+      : '没有 effects（进入该节点时不会修改变量或发放道具）。'));
   } else {
     node.effects.forEach((effRaw, ei) => {
       if (!effRaw || typeof effRaw !== 'object') node.effects[ei] = { op: 'set', key: '', value: 0 };
@@ -2425,15 +2656,25 @@ function renderInspector() {
         { value: 'add', label: quick ? '增加' : 'add' },
         { value: 'sub', label: quick ? '减少' : 'sub' },
         { value: 'toggle', label: quick ? '取反' : 'toggle' },
+        { value: 'get', label: quick ? '获得道具' : 'get' },
       ], eff.op || 'set');
       opSel.className = 'e-op';
-      const keyInput = el('input', {
-        class: 'e-key',
-        type: 'text',
-        list: 'varNameList',
-        value: eff.key ?? '',
-        placeholder: '变量名',
-      });
+      let keyInput;
+      if (eff.op === 'get') {
+        keyInput = el('select', { class: 'e-key', title: '选择要发放的道具编号' });
+        keyInput.append(el('option', { value: '' }, '选择道具…'));
+        for (const item of itemList()) keyInput.append(el('option', { value: item.id }, `${item.id} · ${item.name || item.id}`));
+        if (eff.key && !hasItemDefinition(eff.key)) keyInput.append(el('option', { value: eff.key }, `${eff.key} · (未定义)`));
+        keyInput.value = eff.key || '';
+      } else {
+        keyInput = el('input', {
+          class: 'e-key',
+          type: 'text',
+          list: 'varNameList',
+          value: eff.key ?? '',
+          placeholder: '变量名',
+        });
+      }
       const valueType = effectValueType(eff.value);
       const typeSel = opts([
         { value: 'int', label: '数字' },
@@ -2447,13 +2688,37 @@ function renderInspector() {
         value: effectValueDisplay(eff.value, valueType),
         placeholder: '值',
       });
+      const condInput = el('input', {
+        class: 'e-condition-input',
+        type: 'text',
+        value: eff.condition || '',
+        placeholder: '执行条件（留空 = 总是），如 has_item("1")',
+      });
+      const condMsg = el('div', { class: 'token-mismatch' });
+      const condWrap = el('div', { class: 'effect-condition' }, condInput, makeItemConditionPicker(condInput));
+      const syncCond = () => {
+        const err = conditionSyntaxError(condInput.value);
+        condMsg.textContent = err ? `条件语法错误：${err}` : '';
+        const condition = condInput.value.trim();
+        if (condition) eff.condition = condInput.value;
+        else delete eff.condition;
+      };
+      condInput.addEventListener('input', () => {
+        syncCond();
+        markDirty(); scheduleTreeRender(); scheduleValidate();
+      });
+      syncCond();
       const syncTypeEnabled = () => {
-        const isToggle = opSel.value === 'toggle';
+        const isGet = opSel.value === 'get';
+        const isToggle = opSel.value === 'toggle' || isGet;
+        row.classList.toggle('is-get', isGet);
+        valueInput.hidden = isGet;
+        typeSel.hidden = isGet;
         valueInput.disabled = isToggle;
         typeSel.disabled = isToggle;
         if (isToggle) {
-          valueInput.value = '—';
-          valueInput.title = 'toggle 不需要值';
+          valueInput.value = isGet ? '' : '—';
+          valueInput.title = isGet ? 'get 不需要 value' : 'toggle 不需要值';
           delete eff.value;
         } else {
           valueInput.title = '';
@@ -2461,16 +2726,15 @@ function renderInspector() {
       };
       opSel.addEventListener('change', () => {
         eff.op = opSel.value;
-        if (eff.op === 'toggle') {
+        if (eff.op === 'toggle' || eff.op === 'get') {
           delete eff.value;
         } else if (!('value' in eff) || eff.value === undefined) {
           eff.value = eff.op === 'set' ? true : 0;
-          valueInput.value = effectValueDisplay(eff.value, effectValueType(eff.value));
         }
-        syncTypeEnabled();
         markDirty(); scheduleTreeRender(); scheduleValidate();
+        rerenderInspector();
       });
-      keyInput.addEventListener('input', () => {
+      keyInput.addEventListener(eff.op === 'get' ? 'change' : 'input', () => {
         eff.key = keyInput.value.trim();
         markDirty(); scheduleTreeRender(); scheduleValidate();
       });
@@ -2488,7 +2752,7 @@ function renderInspector() {
       const delBtn = el('button', { class: 'mini-btn e-del', title: '删除效果', on: { click: () => { node.effects.splice(ei, 1); markDirty(); scheduleTreeRender(); scheduleValidate(); rerenderInspector(); } } }, '✕');
       row.append(opSel, keyInput, valueInput, typeSel, delBtn);
       syncTypeEnabled();
-      effectsSec._content.append(row);
+      effectsSec._content.append(row, condWrap, condMsg);
     });
   }
   frag.append(effectsSec);
@@ -3512,7 +3776,7 @@ function collectNodeVars(node) {
     if (rt && rt.condition) extractConditionVars(rt.condition).forEach(v => set.add(v));
   }
   for (const eff of (Array.isArray(node.effects) ? node.effects : [])) {
-    if (eff && eff.key) set.add(eff.key);
+    if (eff && eff.key && eff.op !== 'get') set.add(eff.key);
   }
   if (node.parameter) set.add(node.parameter);
   return [...set].sort();
@@ -3536,7 +3800,7 @@ function analyzeVariables() {
     if (Array.isArray(node.effects)) {
       node.effects.forEach((eff, ei) => {
         if (!eff || typeof eff !== 'object') return;
-        if (eff.key) {
+        if (eff.key && eff.op !== 'get') {
           const v = ensure(eff.key);
           v.writes.push({
             nodeId: nid,
@@ -3564,6 +3828,11 @@ function analyzeVariables() {
         v.reads.push({ nodeId: nid, where, detail: cond, ...extra });
       }
     };
+    if (Array.isArray(node.effects)) {
+      node.effects.forEach((eff, ei) => {
+        if (eff && eff.condition) addCondition(eff.condition, `effects[${ei}].condition`, { section: 'effects', effectIndex: ei, field: 'condition' });
+      });
+    }
     if (Array.isArray(node.choices)) {
       node.choices.forEach((c, ci) => {
         if (c && c.condition) addCondition(c.condition, `choices[${ci}].condition`, { section: 'choices', choiceIndex: ci });
@@ -3841,6 +4110,9 @@ function validateAll() {
     if (!cond || !String(cond).trim()) return;
     const err = conditionSyntaxError(cond);
     if (err) push('error', nodeId, section, `${where} 条件语法错误：${err}（条件：${cond}）`, extra);
+    for (const itemId of conditionItemIds(cond)) {
+      if (!hasItemDefinition(itemId)) push('error', nodeId, section, `${where} 引用了不存在的道具编号「${itemId}」。`, extra);
+    }
   };
   const checkTextArray = (arr, nodeId, where, section, locBase = {}) => {
     if (arr === undefined) return;
@@ -3956,11 +4228,21 @@ function validateAll() {
             return;
           }
           const op = eff.op;
-          if (!['set', 'add', 'sub', 'toggle'].includes(op)) {
-            push('error', id, 'effects', `effects[${ei}].op = ${JSON.stringify(op)} 不认识（支持 set / add / sub / toggle）。`, { effectIndex: ei, field: 'op' });
+          if (!['set', 'add', 'sub', 'toggle', 'get'].includes(op)) {
+            push('error', id, 'effects', `effects[${ei}].op = ${JSON.stringify(op)} 不认识（支持 set / add / sub / toggle / get）。`, { effectIndex: ei, field: 'op' });
           }
-          if (typeof eff.key !== 'string' || !eff.key.trim()) {
+          if (op === 'get') {
+            if (typeof eff.key !== 'string' || !eff.key.trim()) {
+              push('error', id, 'effects', `effects[${ei}] get 没有选择道具编号。`, { effectIndex: ei, field: 'key' });
+            } else if (!hasItemDefinition(eff.key)) {
+              push('error', id, 'effects', `effects[${ei}] 引用了不存在的道具编号「${eff.key}」。`, { effectIndex: ei, field: 'key' });
+            }
+          } else if (typeof eff.key !== 'string' || !eff.key.trim()) {
             push('warning', id, 'effects', `effects[${ei}] 没有填写变量名 key，游戏里不会生效。`, { effectIndex: ei, field: 'key' });
+          }
+          checkCondition(eff.condition, id, `effects[${ei}]`, 'effects', { effectIndex: ei, field: 'condition' });
+          if (eff.condition !== undefined && typeof eff.condition !== 'string') {
+            push('error', id, 'effects', `effects[${ei}].condition 必须是字符串。`, { effectIndex: ei, field: 'condition' });
           }
           if (op === 'set' && !('value' in eff)) {
             push('error', id, 'effects', `effects[${ei}] 是 set 但没有 value。`, { effectIndex: ei, field: 'value' });
@@ -4709,6 +4991,7 @@ function syncInspectorIfSelected(nodeId) {
 const DOCK_PANELS = {
   tree: { title: '剧情树', def: 'center', tab: true },
   tokens: { title: '分词与拼音', def: 'center', tab: true },
+  items: { title: '道具管理', def: 'center', tab: true },
   variables: { title: '变量管理', def: 'center', tab: true },
   issues: { title: '问题与校验', def: 'center', tab: true },
   inspector: { title: '检查器', def: 'right', tab: true },
@@ -5107,6 +5390,8 @@ function refreshTabContent(tab) {
     renderTree();
   } else if (tab === 'tokens') {
     refreshTokensView();
+  } else if (tab === 'items') {
+    renderItemsView();
   } else if (tab === 'variables') {
     const { byName } = analyzeVariables();
     if (!state.varsSelected || !byName.has(state.varsSelected)) {
@@ -5612,7 +5897,7 @@ function serializeForExport(data) {
 }
 
 async function savePlot() {
-  if (!state.loaded) return;
+  if (!state.loaded) return false;
   const endActivity = beginActivity('保存中…');
   try {
     if (state.staticMode) {
@@ -5622,7 +5907,7 @@ async function savePlot() {
       } catch (err) {
         setStatus('保存失败');
         toast(`保存失败：${err.message}`, 'err');
-        return;
+        return false;
       }
       state.dirty = false;
       state.savedHistoryIndex = state.historyIndex;
@@ -5631,7 +5916,7 @@ async function savePlot() {
       updateHistoryButtons();
       setStatus('已保存到浏览器本地');
       toast('已保存到浏览器本地（导出可下载 plot.json）', 'ok');
-      return;
+      return true;
     }
     const res = await fetchJSON('/api/plot', { method: 'POST', body: { data: state.data } });
     state.dirty = false;
@@ -5641,12 +5926,23 @@ async function savePlot() {
     updateHistoryButtons();
     setStatus(`已保存到 ${res.path}`);
     toast(`已保存 ${res.path}`, 'ok');
+    return true;
   } catch (err) {
     setStatus('保存失败');
     toast(`保存失败：${err.message}`, 'err');
+    return false;
   } finally {
     endActivity();
   }
+}
+
+async function saveAll() {
+  if (!state.dirty && !state.itemsDirty) {
+    toast('没有未保存的修改', 'ok');
+    return;
+  }
+  if (state.dirty && !await savePlot()) return;
+  if (state.itemsDirty) await saveItems();
 }
 
 function openImportModal() {
@@ -6553,6 +6849,7 @@ function renderAllDerived() {
   updateChrome();
   updateSelInfo();
   if (panelShown('tokens')) refreshTokensView();
+  if (panelShown('items')) renderItemsView();
   if (panelShown('variables')) refreshVarsView();
   if (panelShown('issues')) renderIssues();
 }
@@ -6568,10 +6865,15 @@ async function loadPlot() {
     if (state.staticMode) {
       plot = await loadStaticPlot();
       ws = readStaticWorkspace();
+      state.itemsData = await loadStaticItems();
     } else {
       plot = await fetchJSON('/api/plot');
       try { ws = await fetchJSON('/api/workspace'); } catch (e) { /* ignore */ }
+      const items = await fetchJSON('/api/items');
+      state.itemsData = validateItemsData(items.data);
     }
+    state.itemsDirty = false;
+    state.selectedItemIndex = itemList().length ? 0 : -1;
     const data = plot.data;
     if (!data.nodes || typeof data.nodes !== 'object' || Array.isArray(data.nodes)) data.nodes = {};
     if (typeof data.start_node !== 'string') data.start_node = Object.keys(data.nodes)[0] || '';
@@ -6636,13 +6938,23 @@ function toggleMenu(menuId, btnId) {
 
 function bindEvents() {
   // topbar
-  $('#btnSave').addEventListener('click', savePlot);
+  $('#btnSave').addEventListener('click', saveAll);
+  $('#btnItemAdd').addEventListener('click', addItem);
+  $('#btnItemSave').addEventListener('click', saveItems);
+  $('#btnItemImport').addEventListener('click', () => $('#itemFileInput').click());
+  $('#btnItemExport').addEventListener('click', exportItems);
+  $('#itemFilter').addEventListener('input', renderItemsView);
+  $('#itemFileInput').addEventListener('change', async () => {
+    const file = $('#itemFileInput').files?.[0];
+    await importItemsFile(file);
+    $('#itemFileInput').value = '';
+  });
   $('#btnUndo').addEventListener('click', undo);
   $('#btnRedo').addEventListener('click', redo);
   const inspContentEl = $('#inspContent');
   if (inspContentEl) inspContentEl.addEventListener('scroll', syncInspDirFromScroll, { passive: true });
   $('#btnRefresh').addEventListener('click', async () => {
-    if (state.dirty) {
+    if (state.dirty || state.itemsDirty) {
       const msg = state.staticMode
         ? '当前有未保存的修改，重新加载会丢弃它们。确定继续吗？'
         : '当前有未保存的修改，重新从磁盘加载会丢弃它们。确定继续吗？';
@@ -6880,7 +7192,7 @@ function bindEvents() {
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      savePlot();
+      saveAll();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !state.modalOpen) {
@@ -6991,7 +7303,7 @@ function bindEvents() {
     if (e.code === 'Space') state.spaceDown = false;
   });
   window.addEventListener('beforeunload', (e) => {
-    if (state.dirty) {
+    if (state.dirty || state.itemsDirty) {
       e.preventDefault();
       e.returnValue = '';
     }
