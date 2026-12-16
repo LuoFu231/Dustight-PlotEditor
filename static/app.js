@@ -3814,15 +3814,10 @@ function parseEffectValue(text, type) {
 }
 
 function buildEffectProgramBlock(operation, opControl, keyControl, valueControl, typeControl, deleteControl) {
-  const isGet = operation === 'get';
-  const noValue = operation === 'toggle' || isGet;
-  const action = el('div', { class: 'effect-block effect-action' },
-    el('span', { class: 'effect-block-label' }, isGet ? '执行' : operation === 'toggle' ? '对变量' : '执行'), opControl);
-  const target = el('div', { class: 'effect-block effect-target' },
-    el('span', { class: 'effect-block-label' }, isGet ? '发放道具' : '目标变量'), keyControl);
-  const value = el('div', { class: 'effect-block effect-value' },
-    el('span', { class: 'effect-block-label' }, '值'), valueControl, typeControl);
-  value.hidden = noValue;
+  const action = el('div', { class: 'effect-block effect-action' }, opControl);
+  const target = el('div', { class: 'effect-block effect-target' }, keyControl);
+  const value = el('div', { class: 'effect-block effect-value' }, valueControl, typeControl);
+  value.hidden = operation === 'toggle' || operation === 'get';
   return el('div', { class: 'effect-program' }, action, target, value, deleteControl);
 }
 
