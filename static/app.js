@@ -49,53 +49,6 @@ const BUILTIN_VARS = {
   times_game_4_dorm_girl_lose: { type: 'int', desc: '小游戏 4 女生寝室报错次数（C++ 自增，封顶 2）' },
 };
 
-const DIRECTIVE_PRESETS = [
-  { group: '停顿 / 速度', items: [
-    ['#(sts,0) ', '句停顿 0ms（立即继续）'],
-    ['#(sts,186) ', '句停顿 186ms（默认）'],
-    ['#(sts,500) ', '句停顿 500ms'],
-    ['#(stc,0) ', '逐字 0ms（瞬间显示）'],
-    ['#(stc,31) ', '逐字 31ms（默认）'],
-    ['#(stc,80) ', '逐字 80ms（慢速）'],
-    ['#(stc,100) ', '逐字 100ms'],
-  ]},
-  { group: '颜色', items: [
-    ['#(fcl,255,255,255) ', '前景色 白 (255,255,255)'],
-    ['#(fcl,247,247,247) ', '前景色 (247,247,247)'],
-    ['#(fcl,8,8,8) ', '前景色 黑 (8,8,8)'],
-    ['#(bcl,8,8,8) ', '背景色 黑 (8,8,8)'],
-    ['#(bcl,0,0,0) ', '背景色 (0,0,0)'],
-    ['#(bcl,247,247,247) ', '背景色 (247,247,247)'],
-  ]},
-  { group: '对齐', items: [
-    ['#(stl,l) ', '左对齐'],
-    ['#(stl,m) ', '居中对齐'],
-    ['#(stl,r) ', '右对齐'],
-  ]},
-  { group: '流程 / 交互', items: [
-    ['#(cls) ', '清屏'],
-    ['#(fbk) ', '时间回溯（抹字）'],
-    ['#(doc,b) ', '文档开始'],
-    ['#(doc,e) ', '文档结束'],
-    ['#(msc,0) ', '停止音乐'],
-  ]},
-  { group: '小游戏', items: [
-    ['#(sgm,1) ', '小游戏 1'],
-    ['#(sgm,2,0) ', '卡牌对战 2-0（TR-1）'],
-    ['#(sgm,2,1) ', '卡牌对战 2-1（BS-1）'],
-    ['#(sgm,2,2) ', '卡牌对战 2-2（BS-2）'],
-    ['#(sgm,2,3) ', '卡牌对战 2-3（newBS-2）'],
-    ['#(sgm,2,4) ', '卡牌对战 2-4（notBS-3）'],
-    ['#(sgm,2,5) ', '卡牌对战 2-5（BS-3）'],
-    ['#(sgm,2,6) ', '卡牌对战 2-6（BS-4）'],
-    ['#(sgm,3) ', '小游戏 3'],
-    ['#(sgm,4,b) ', '小游戏 4：男生寝室'],
-    ['#(sgm,4,g) ', '小游戏 4：女生寝室'],
-    ['#(sgm,5) ', '小游戏 5'],
-    ['#(sgm,6) ', '小游戏 6（小卖部）'],
-  ]},
-];
-
 const state = {
   data: { nodes: {}, start_node: '' },
   itemsData: { items: [] },
@@ -531,7 +484,6 @@ function validateMusicData(data) {
 
 function markMusicDirty() {
   state.musicDirty = true;
-  directivePresetTemplate = null;
   updateChrome();
   $('#btnMusicSave')?.classList.add('primary');
   scheduleValidate();
@@ -837,7 +789,7 @@ function makeConditionTools(input) {
     panel.textContent = '';
     if (loadError) panel.append(el('div', { class: 'condition-builder-warning' }, loadError));
     const controls = el('div', { class: 'condition-builder-actions' });
-    const addRule = el('button', { class: 'btn small', type: 'button' }, '＋ 添加条件');
+    const addRule = el('button', { class: 'btn small', type: 'button', title: '添加条件规则', 'aria-label': '添加条件规则' }, '＋');
     addRule.addEventListener('click', () => {
       rows.push({ type: 'variable', key: '', op: '==', value: '', negate: false, join: '&&' });
       renderBuilder();
@@ -952,7 +904,6 @@ function validateItemsData(data) {
 
 function markItemsDirty() {
   state.itemsDirty = true;
-  directivePresetTemplate = null;
   updateChrome();
   const saveButton = $('#btnItemSave');
   if (saveButton) saveButton.classList.add('primary');
@@ -1046,7 +997,8 @@ function renderItemsView() {
     const effectsPanel = el('section', { class: 'item-effects' });
     const effectsHead = el('div', { class: 'item-effects-head' },
       el('strong', null, '使用效果'), el('span', { class: 'spacer' }),
-      el('button', { class: 'btn small primary' }, '＋ 添加效果'));
+      el('button', { class: 'btn small primary', title: '添加使用效果', 'aria-label': '添加使用效果' }, '＋'),
+    );
     effectsHead.querySelector('button').addEventListener('click', () => {
       selected.effects.push({ op: 'set', key: '', value: 0 });
       markItemsDirty();
@@ -2915,7 +2867,7 @@ function renderInspector() {
   // ---- random texts ----
   if (!quick) {
   const randSec = makeSection('随机正文（random_texts）', 'random', [
-    el('button', { class: 'btn small primary' }, '＋ 随机'),
+    el('button', { class: 'btn small primary', title: '添加随机正文', 'aria-label': '添加随机正文' }, '＋'),
   ]);
   randSec._content.append(makeHintDetails(
     '条件成立（condition 为空则总是可用）的随机正文参与抽选，播放时随机挑一条；每条有独立的 text 数组。'));
@@ -3002,7 +2954,7 @@ function renderInspector() {
 
   // ---- choices ----
   const choicesSec = makeSection(quick ? '选项与条件' : '选项与连线（choices）', 'choices', [
-    el('button', { class: 'btn small primary' }, '＋ 选项'),
+    el('button', { class: 'btn small primary', title: '添加选项', 'aria-label': '添加选项' }, '＋'),
   ]);
   const choiceAddBtn = choicesSec.querySelector('h4 .btn');
   if (choiceAddBtn) {
@@ -3108,7 +3060,7 @@ function renderInspector() {
 
   // ---- effects ----
   const effectsSec = makeSection(quick ? '效果' : '效果（effects）', 'effects', [
-    el('button', { class: 'btn small primary' }, '＋ 效果'),
+    el('button', { class: 'btn small primary', title: '添加效果', 'aria-label': '添加效果' }, '＋'),
   ]);
   const effectAddBtn = effectsSec.querySelector('h4 .btn');
   if (effectAddBtn) {
@@ -3492,67 +3444,8 @@ function setRowOpen(rowKeyBase, pairIndex, open) {
   }
 }
 
-let directivePresetTemplate = null;
-function getDirectivePresetTemplate() {
-  if (!directivePresetTemplate) {
-    const preset = document.createElement('select');
-    const first = document.createElement('option');
-    first.value = '';
-    first.textContent = '＋ 插入指令…';
-    preset.append(first);
-    const groups = DIRECTIVE_PRESETS.map(group => ({ ...group, items: group.items.slice() }));
-    const itemCommands = itemList().map(item => [`#(get,${item.id}) `, `获得道具：${item.name || item.id}`]);
-    if (itemCommands.length) groups.push({ group: '道具', items: itemCommands });
-    const musicItems = musicTracks().map(track => [`#(msc,${track.id}) `, `音乐：${track.name}`]);
-    if (musicItems.length) groups.push({ group: '音乐曲库', items: musicItems });
-    for (const group of groups) {
-      const og = document.createElement('optgroup');
-      og.label = group.group;
-      for (const [value, label] of group.items) {
-        const o = document.createElement('option');
-        o.value = value;
-        o.textContent = `${value.trim()} — ${label}`;
-        og.append(o);
-      }
-      preset.append(og);
-    }
-    directivePresetTemplate = preset;
-  }
-  return directivePresetTemplate;
-}
-
 function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   const bar = el('div', { class: 'directive-bar' });
-  const preset = getDirectivePresetTemplate().cloneNode(true);
-  preset.title = '插入常用指令到光标处';
-  preset.addEventListener('change', () => {
-    if (preset.value) {
-      insertAtCursor(rawArea, preset.value);
-      onChanged();
-      preset.value = '';
-      rawArea.focus();
-    }
-  });
-  const custom = el('input', { type: 'text', placeholder: '#(指令,参数)', title: '自定义指令，例如 #(sgm,2,0) 或 #(get,8)' });
-  const insertBtn = el('button', { class: 'btn small' }, '插入');
-  const doInsertCustom = () => {
-    let v = custom.value.trim();
-    if (!v) return;
-    if (/^[#@]?\(/.test(v)) {
-      if (!v.startsWith('#') && !v.startsWith('@')) v = '#' + v;
-    } else {
-      v = `#(${v})`;
-    }
-    if (!v.endsWith(')') && v.includes('(')) v += ')';
-    insertAtCursor(rawArea, v + ' ');
-    custom.value = '';
-    onChanged();
-    rawArea.focus();
-  };
-  insertBtn.addEventListener('click', doInsertCustom);
-  custom.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); doInsertCustom(); }
-  });
   const visualPanel = el('div', {
     class: 'directive-visual-panel',
     hidden: !/[#@]\([^)]*\)/.test(rawArea.value),
@@ -3571,20 +3464,25 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     { value: 'doc', label: '文档显示' }, { value: 'get', label: '获得道具' },
     { value: 'msc', label: '切换音乐' },
   ];
-  const insertKind = opts(commandOptions, 'stc');
-  insertKind.title = '选择要插入的剧本指令';
-  const insertVisual = el('button', { class: 'btn small primary', type: 'button' }, '＋ 添加指令');
-  insertVisual.addEventListener('click', () => {
+  const addKind = opts(commandOptions, 'stc');
+  addKind.title = '选择要添加的剧情函数';
+  const addDirective = el('button', {
+    class: 'btn small primary',
+    type: 'button',
+    title: '添加所选剧情函数',
+    'aria-label': '添加剧情函数',
+  }, '＋');
+  addDirective.addEventListener('click', () => {
     const defaults = {
       stc: 'stc,31', sts: 'sts,186', fcl: 'fcl,255,255,255', bcl: 'bcl,8,8,8',
       stl: 'stl,l', cls: 'cls', fbk: 'fbk', sgm: 'sgm,1', doc: 'doc,b',
       get: `get,${itemList()[0]?.id ?? ''}`, msc: 'msc,0',
     };
-    insertAtCursor(rawArea, `#(${defaults[insertKind.value]}) `);
+    insertAtCursor(rawArea, `#(${defaults[addKind.value]}) `);
     onChanged();
     rawArea.focus();
   });
-  bar.append(visualToggle, insertKind, insertVisual, preset, custom, insertBtn);
+  bar.append(visualToggle, addKind, addDirective);
   if (nodeParam) {
     const pbtn = el('button', {
       class: 'btn small',
@@ -3743,7 +3641,6 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   renderVisualDirectives();
   return tools;
 }
-
 function insertAtCursor(area, text) {
   const start = area.selectionStart ?? area.value.length;
   const end = area.selectionEnd ?? area.value.length;
@@ -4203,7 +4100,7 @@ function appendTextArrayEditor(container, opts) {
   if (!Array.isArray(arr)) arr = null;
 
   const topRow = el('div', { class: 'row gap wrap', style: { marginBottom: '7px' } });
-  const addBtn = el('button', { class: 'btn small primary' }, '＋ 段落');
+  const addBtn = el('button', { class: 'btn small primary', title: '添加段落', 'aria-label': '添加段落' }, '＋');
   addBtn.addEventListener('click', () => {
     let a = arrGet();
     if (!Array.isArray(a)) { a = []; arrSet(a); }
@@ -7536,7 +7433,6 @@ async function loadPlot() {
     state.musicDirty = false;
     state.selectedItemIndex = itemList().length ? 0 : -1;
     state.selectedMusicIndex = musicTracks().length ? 0 : -1;
-    directivePresetTemplate = null;
     const data = plot.data;
     if (!data.nodes || typeof data.nodes !== 'object' || Array.isArray(data.nodes)) data.nodes = {};
     if (typeof data.start_node !== 'string') data.start_node = Object.keys(data.nodes)[0] || '';

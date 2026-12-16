@@ -1323,10 +1323,9 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 
 .directive-bar { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0 7px; align-items: center; }
 .directive-visual-toggle { color: var(--vs-accent-hover); border-color: var(--vs-accent); font-weight: 600; }
-.directive-bar select, .directive-bar input { width: auto; height: var(--vs-h-sm); padding: 0 6px; font-size: 11px; }
+.directive-bar select { width: auto; height: var(--vs-h-sm); padding: 0 6px; font-size: 11px; }
 .directive-bar .vs-select { width: auto; height: var(--vs-h-sm); padding: 0; font-size: 11px; }
 .directive-bar .vs-select-trigger { padding: 0 5px 0 6px; gap: 3px; }
-.directive-bar input { width: 100px; }
 
 .choice-row {
   padding: 6px 2px 7px;
