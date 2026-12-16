@@ -1481,10 +1481,7 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .effect-row .vs-select.e-type { padding: 0; }
 .effect-row .e-del { padding: 0 4px; height: var(--vs-h-sm); }
 .effect-program { display: flex; flex: 1 1 auto; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.effect-block { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; padding: 4px 7px; border: 1px solid var(--vs-border-2); border-radius: 12px 12px 6px 6px; }
-.effect-action { background: rgba(55,148,255,.16); }
-.effect-target { background: rgba(78,201,176,.12); }
-.effect-value { background: rgba(206,145,120,.12); }
+.effect-block { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
 .effect-block[hidden] { display: none !important; }
 .effect-action > .vs-select { width: 110px; }
 .effect-target > input.e-key { width: 140px; }
