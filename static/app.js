@@ -3457,7 +3457,7 @@ function renderInspector() {
   }
   effectsSec._content.append(makeHintDetails(quick
     ? '进入这段剧情时修改变量或获得道具；可填写条件，让效果仅在条件成立时执行。'
-    : 'set：赋值；add：增加 / 拼接；sub：减少；toggle：布尔取反；get：获得道具。条件留空时总是执行。'));
+    : '进入这段剧情时修改变量或获得道具；选择操作后填写目标与值，取反与获得道具不需要值。条件留空时总是执行。'));
   if (!Array.isArray(node.effects) || node.effects.length === 0) {
     effectsSec._content.append(el('div', { class: 'empty-list' }, quick
       ? '还没有效果（进入这段剧情时不修改变量或发放道具）。'
@@ -3468,11 +3468,11 @@ function renderInspector() {
       const eff = node.effects[ei];
       const row = el('div', { class: 'effect-row', id: `effect-row-${ei}` });
       const opSel = opts([
-        { value: 'set', label: quick ? '设置' : 'set' },
-        { value: 'add', label: quick ? '增加' : 'add' },
-        { value: 'sub', label: quick ? '减少' : 'sub' },
-        { value: 'toggle', label: quick ? '取反' : 'toggle' },
-        { value: 'get', label: quick ? '获得道具' : 'get' },
+        { value: 'set', label: '设置' },
+        { value: 'add', label: '增加' },
+        { value: 'sub', label: '减少' },
+        { value: 'toggle', label: '取反' },
+        { value: 'get', label: '获得道具' },
       ], eff.op || 'set');
       opSel.className = 'e-op';
       let keyInput;
@@ -3701,7 +3701,7 @@ function renderInspectorDir(id, node) {
     }
     if (!collapsed && key === 'effects' && Array.isArray(node.effects) && node.effects.length) {
       node.effects.forEach((eff, ei) => {
-        const opLabel = quick ? ({ set: '设置', add: '增加', sub: '减少', toggle: '取反' }[eff && eff.op] || (eff && eff.op) || '') : (eff && eff.op ? eff.op : '');
+        const opLabel = effectOpLabel(eff && eff.op);
         const label = `${eff && eff.key ? eff.key : '?'} ${opLabel}`.trim();
         const child = el('div', { class: 'vs-tree-item dir-child', title: `定位到效果 ${ei + 1}` },
           el('span', { class: 'idx-badge dir-idx' }, String(ei + 1)),
@@ -3782,6 +3782,12 @@ function syncInspDirFromScroll() {
   }
   const key = String(current.id || '').replace(/^sec-/, '');
   if (key && key !== state.inspDirActive) setInspDirActive(key);
+}
+
+function effectOpLabel(op) {
+  const labels = { set: '设置', add: '增加', sub: '减少', toggle: '取反', get: '获得道具' };
+  const key = op || 'set';
+  return labels[key] || String(key);
 }
 
 function effectValueType(v) {
@@ -5472,8 +5478,8 @@ function analyzeVariables() {
           const v = ensure(eff.key);
           v.writes.push({
             nodeId: nid,
-            where: `effects[${ei}] ${eff.op || 'set'}`,
-            detail: `${eff.op || 'set'} ${eff.key} = ${JSON.stringify(eff.value)}`,
+            where: `effects[${ei}] ${effectOpLabel(eff.op)}`,
+            detail: `${effectOpLabel(eff.op)} ${eff.key} = ${JSON.stringify(eff.value)}`,
             section: 'effects',
             effectIndex: ei,
             field: 'value',
@@ -5518,7 +5524,7 @@ function analyzeVariables() {
       if (paramInfo && paramInfo.type) v.types.add(paramInfo.type);
     }
   }
-  // set string 值引用已存在的变量：运行时按复制处理 -> 记一条读取提示
+  // 字符串值引用已存在的变量：运行时按复制处理 -> 记一条读取提示
   const allNames = new Set(byName.keys());
   for (const [nid, node] of Object.entries(state.data.nodes || {})) {
     if (!node || !Array.isArray(node.effects)) continue;
@@ -5529,7 +5535,7 @@ function analyzeVariables() {
         v.reads.push({
           nodeId: nid,
           where: `effects[${ei}].value`,
-          detail: `set ${eff.key} = ${eff.value}（复制变量）`,
+          detail: `设置 ${eff.key} = ${eff.value}（复制变量）`,
           section: 'effects',
           effectIndex: ei,
           field: 'value',
@@ -5681,13 +5687,13 @@ function renderVarsMain() {
     extra.append(el('div', { class: 'empty-list' }, '先在剧情树里选中一个节点。'));
   } else {
     const blocked = Boolean(v.builtin);
-    const addBtn = el('button', { class: 'btn small primary', disabled: blocked }, `为节点 ${state.selectedId} 添加「set ${name} = …」`);
+    const addBtn = el('button', { class: 'btn small primary', disabled: blocked }, `为节点 ${state.selectedId} 添加「设置 ${name} = …」`);
     addBtn.title = blocked ? '内置变量由游戏逻辑写入，一般不需要在 effects 里覆盖' : '';
     addBtn.addEventListener('click', () => {
       if (!Array.isArray(selectedNode.effects)) selectedNode.effects = [];
       selectedNode.effects.push({ op: 'set', key: name, value: v.builtin ? 'true' : (v.types.has('bool') ? true : v.types.has('int') ? 0 : '') });
       markDirty(); scheduleTreeRender(); scheduleValidate(); renderInspector(); refreshVarsView();
-      toast(`已为 ${state.selectedId} 添加 effect`, 'ok');
+      toast(`已为 ${state.selectedId} 添加效果`, 'ok');
     });
     extra.append(addBtn);
   }
@@ -5905,11 +5911,11 @@ function validateAll() {
           }
           const op = eff.op;
           if (!['set', 'add', 'sub', 'toggle', 'get'].includes(op)) {
-            push('error', id, 'effects', `effects[${ei}].op = ${JSON.stringify(op)} 不认识（支持 set / add / sub / toggle / get）。`, { effectIndex: ei, field: 'op' });
+            push('error', id, 'effects', `effects[${ei}].op = ${JSON.stringify(op)} 不认识（支持：设置 / 增加 / 减少 / 取反 / 获得道具）。`, { effectIndex: ei, field: 'op' });
           }
           if (op === 'get') {
             if (typeof eff.key !== 'string' || !eff.key.trim()) {
-              push('error', id, 'effects', `effects[${ei}] get 没有选择道具编号。`, { effectIndex: ei, field: 'key' });
+              push('error', id, 'effects', `effects[${ei}] 获得道具没有选择道具编号。`, { effectIndex: ei, field: 'key' });
             } else if (!hasItemDefinition(eff.key)) {
               push('error', id, 'effects', `effects[${ei}] 引用了不存在的道具编号「${eff.key}」。`, { effectIndex: ei, field: 'key' });
             }
@@ -5921,16 +5927,16 @@ function validateAll() {
             push('error', id, 'effects', `effects[${ei}].condition 必须是字符串。`, { effectIndex: ei, field: 'condition' });
           }
           if (op === 'set' && !('value' in eff)) {
-            push('error', id, 'effects', `effects[${ei}] 是 set 但没有 value。`, { effectIndex: ei, field: 'value' });
+            push('error', id, 'effects', `effects[${ei}] 是设置操作但没有 value。`, { effectIndex: ei, field: 'value' });
           }
           if (op === 'set' && 'value' in eff && !['boolean', 'number', 'string'].includes(typeof eff.value)) {
             push('error', id, 'effects', `effects[${ei}].value 类型不支持（只能是 bool / number / string）。`, { effectIndex: ei, field: 'value' });
           }
           if (op === 'add' && !['number', 'string'].includes(typeof eff.value)) {
-            push('warning', id, 'effects', `effects[${ei}] add 的 value 不是数字或字符串，游戏里会忽略。`, { effectIndex: ei, field: 'value' });
+            push('warning', id, 'effects', `effects[${ei}] 增加操作的 value 不是数字或字符串，游戏里会忽略。`, { effectIndex: ei, field: 'value' });
           }
           if (op === 'sub' && typeof eff.value !== 'number') {
-            push('warning', id, 'effects', `effects[${ei}] sub 的 value 必须是数字。`, { effectIndex: ei, field: 'value' });
+            push('warning', id, 'effects', `effects[${ei}] 减少操作的 value 必须是数字。`, { effectIndex: ei, field: 'value' });
           }
           if ((op === 'set' || op === 'add' || op === 'sub') && eff.value === undefined) {
             push('warning', id, 'effects', `effects[${ei}] 缺少 value。`, { effectIndex: ei, field: 'value' });
