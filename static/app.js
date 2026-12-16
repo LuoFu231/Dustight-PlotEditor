@@ -2943,16 +2943,21 @@ function splitLongLine(line, maxLen) {
 
 function splitPassageToLines(text, mode = 'sentence', maxLen = 0) {
   const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
-  const rawLines = normalized.split('\n').map(s => s.trim()).filter(Boolean);
+  const rawLines = normalized.split('\n').map(s => s.trim());
+  const whole = mode === 'whole';
   let lines = [];
-  if (mode === 'whole') {
-    lines = rawLines.slice();
+  if (whole) {
+    // 按换行分段：保留段落之间的空行（只丢弃首尾多余空行）
+    let start = 0, end = rawLines.length;
+    while (start < end && !rawLines[start]) start++;
+    while (end > start && !rawLines[end - 1]) end--;
+    lines = rawLines.slice(start, end);
   } else {
-    for (const line of rawLines) lines.push(...splitSentences(line));
+    for (const line of rawLines) if (line) lines.push(...splitSentences(line));
   }
   const limit = Number(maxLen) >= 4 ? Number(maxLen) : 0;
-  if (limit) lines = lines.flatMap(l => splitLongLine(l, limit));
-  return lines.filter(Boolean);
+  if (limit) lines = lines.flatMap(l => (l ? splitLongLine(l, limit) : ['']));
+  return whole ? lines : lines.filter(Boolean);
 }
 
 function resetRowOpen(rowKeyBase, totalPairs) {
@@ -2967,7 +2972,9 @@ async function linesToPairs(lines, tokenize = true) {
   const pairsByIndex = new Array(lines.length);
   const normal = [];
   lines.forEach((line, idx) => {
-    if (isDirectiveOnlyLine(line)) {
+    if (!String(line || '').trim()) {
+      pairsByIndex[idx] = ['', ''];
+    } else if (isDirectiveOnlyLine(line)) {
       pairsByIndex[idx] = [`${line.trim()} '`, ''];
     } else {
       normal.push({ idx, raw: quoteParameterTokens(line) });
@@ -3081,11 +3088,12 @@ function openBulkTextModal(opts) {
     const shown = lines.slice(0, 300);
     shown.forEach((line, i) => {
       const textWrap = el('span', { class: 'bl-text' });
-      appendPreviewText(textWrap, line);
+      if (line) appendPreviewText(textWrap, line);
+      else textWrap.append(el('span', { class: 'muted small' }, '（空行）'));
       preview.append(el('div', { class: 'bulk-line' },
         el('span', { class: 'bl-no' }, String(i + 1)),
         textWrap,
-        el('span', { class: 'bl-len' }, `${line.length} 字`),
+        el('span', { class: 'bl-len' }, line ? `${line.length} 字` : '空行'),
       ));
     });
     if (lines.length > shown.length) {
@@ -3175,10 +3183,10 @@ function buildWholeTextView(container, opts) {
   const draftKey = `${nodeId}:${rowKeyBase}`;
   const wrap = el('div', { class: 'whole-editor' });
   if (quick) {
-    wrap.append(el('div', { class: 'whole-hint' }, '直接输入或粘贴整段剧情，选择下方分段规则，点击「保存正文」时会按规则分段并生成拼音。'));
+    wrap.append(el('div', { class: 'whole-hint' }, '直接输入或粘贴整段剧情，选择下方分段规则，点击「保存正文」时会按规则分段并生成拼音（按换行分段时保留空行）。'));
   } else {
     wrap.append(makeHintDetails(
-      '整段视图：每行对应一个段落。编辑后点击「应用并自动分行」，会按下方规则重新分行并生成分词与拼音（原有逐块拼音会被覆盖）。', '整段视图说明'));
+      '整段视图：每行对应一个段落，空行会保留为空段落。编辑后点击「应用并自动分行」，会按下方规则重新分行并生成分词与拼音（原有逐块拼音会被覆盖）。', '整段视图说明'));
   }
   const controls = el('div', { class: 'whole-opts' });
   const modeSel = el('select', { title: '应用时如何分行' });
