@@ -19,6 +19,7 @@ const SCRIPT_BASE_URL = (() => {
 })();
 const STATIC_PLOT_KEY = 'dustightPlotStaticPlot';
 const STATIC_ITEMS_KEY = 'dustightPlotStaticItems';
+const STATIC_MUSIC_KEY = 'dustightPlotStaticMusic';
 const STATIC_WORKSPACE_KEY = 'dustightPlotStaticWorkspace';
 const PYODIDE_VERSION = '0.27.7';
 const PYODIDE_CDN = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
@@ -75,11 +76,7 @@ const DIRECTIVE_PRESETS = [
     ['#(fbk) ', '时间回溯（抹字）'],
     ['#(doc,b) ', '文档开始'],
     ['#(doc,e) ', '文档结束'],
-    ['#(get,1) ', '获得道具（改编号）'],
     ['#(msc,0) ', '停止音乐'],
-    ['#(msc,1) ', '音乐 1：主题曲'],
-    ['#(msc,2) ', '音乐 2：溯纹_交响配器'],
-    ['#(msc,3) ', '音乐 3：灰烬开场'],
   ]},
   { group: '小游戏', items: [
     ['#(sgm,1) ', '小游戏 1'],
@@ -101,8 +98,11 @@ const DIRECTIVE_PRESETS = [
 const state = {
   data: { nodes: {}, start_node: '' },
   itemsData: { items: [] },
+  musicData: { tracks: [] },
   itemsDirty: false,
+  musicDirty: false,
   selectedItemIndex: -1,
+  selectedMusicIndex: -1,
   path: '',
   absPath: '',
   savedAt: '',
@@ -405,7 +405,7 @@ function toast(message, kind = '') {
 function updateChrome() {
   const count = Object.keys(state.data.nodes || {}).length;
   setTextIfChanged($('#nodeCount'), `${count} 节点`);
-  $('#dirtyBadge').classList.toggle('hidden', !state.dirty && !state.itemsDirty);
+  $('#dirtyBadge').classList.toggle('hidden', !state.dirty && !state.itemsDirty && !state.musicDirty);
   setTextIfChanged($('#saveAt'), state.savedAt ? `上次保存 ${state.savedAt}` : '');
   let errors = 0, warnings = 0;
   for (const it of state.issues) {
@@ -479,6 +479,191 @@ function conditionSyntaxError(expr) {
       if (depth < 0) return '右括号多了一个';
     }
   }
+
+function musicTracks() {
+  return Array.isArray(state.musicData?.tracks) ? state.musicData.tracks : [];
+}
+
+function musicTrackExists(id) {
+  return Number.isInteger(Number(id)) && Number(id) > 0 && musicTracks().some(track => track.id === Number(id));
+}
+
+function validateMusicData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.tracks)) {
+    throw new Error('music.json 顶层需要包含 tracks 数组');
+  }
+  const ids = new Set();
+  for (const [index, track] of data.tracks.entries()) {
+    if (!track || typeof track !== 'object' || Array.isArray(track)) throw new Error(`tracks[${index}] 必须是对象`);
+    if (!Number.isInteger(track.id) || track.id < 1) throw new Error(`tracks[${index}].id 必须是大于 0 的整数（0 保留为停止音乐）`);
+    if (ids.has(track.id)) throw new Error(`曲目编号重复：${track.id}`);
+    ids.add(track.id);
+    for (const field of ['name', 'file']) {
+      if (typeof track[field] !== 'string' || !track[field].trim()) throw new Error(`tracks[${index}].${field} 不能为空`);
+    }
+    if (/^(?:[a-z]+:|[\\/])/i.test(track.file) || track.file.split(/[\\/]/).includes('..')) {
+      throw new Error(`tracks[${index}].file 必须是仓库内的相对路径，不能包含 ..`);
+    }
+  }
+  if (data.default_track === undefined) data.default_track = data.tracks[0]?.id || 0;
+  if (data.default_track !== undefined && (!Number.isInteger(data.default_track) || (data.default_track !== 0 && !ids.has(data.default_track)))) {
+    throw new Error('default_track 必须是 0 或曲目表中存在的编号');
+  }
+  return data;
+}
+
+function markMusicDirty() {
+  state.musicDirty = true;
+  directivePresetTemplate = null;
+  updateChrome();
+  $('#btnMusicSave')?.classList.add('primary');
+  scheduleValidate();
+}
+
+function renderMusicView() {
+  const list = $('#musicList');
+  const main = $('#musicMain');
+  if (!list || !main) return;
+  const tracks = musicTracks();
+  setTextIfChanged($('#musicCount'), String(tracks.length));
+  list.textContent = '';
+  const filter = ($('#musicFilter')?.value || '').trim().toLowerCase();
+  const visible = tracks.map((track, index) => ({ track, index })).filter(({ track }) =>
+    !filter || [track.id, track.name, track.file].some(value => String(value ?? '').toLowerCase().includes(filter)));
+  if (!visible.length) list.append(el('div', { class: 'empty-list' }, tracks.length ? '没有匹配的曲目。' : '曲库为空；新增曲目或导入 music.json。'));
+  for (const { track, index } of visible) {
+    const row = el('button', { class: 'item-list-row' + (state.selectedMusicIndex === index ? ' active' : ''), type: 'button', dataset: { musicIndex: String(index) } },
+      el('span', { class: 'item-list-id' }, String(track.id)),
+      el('span', { class: 'item-list-name' }, track.name),
+      track.id === state.musicData.default_track ? el('span', { class: 'pill' }, '默认') : null,
+    );
+    row.addEventListener('click', () => {
+      state.selectedMusicIndex = index;
+      renderMusicView();
+    });
+    list.append(row);
+  }
+
+  main.textContent = '';
+  const selected = tracks[state.selectedMusicIndex];
+  if (!selected) {
+    main.append(el('div', { class: 'empty-panel' }, '选择曲目查看和编辑属性，或新增曲目。曲目文件需位于游戏目录内。'));
+    return;
+  }
+  const head = el('div', { class: 'item-edit-head' },
+    el('h2', null, selected.name),
+    el('span', { class: 'pill' }, `编号 ${selected.id}`),
+    el('span', { class: 'spacer' }),
+    el('button', { class: 'btn small danger' }, '删除曲目'),
+  );
+  head.querySelector('button').addEventListener('click', async () => {
+    if (!await askConfirm('删除曲目', `删除「${selected.name}」后，使用 #(msc,${selected.id}) 的剧情将无法切换到该曲目。确定删除？`, '删除曲目', true)) return;
+    tracks.splice(state.selectedMusicIndex, 1);
+    if (state.musicData.default_track === selected.id) state.musicData.default_track = tracks[0]?.id || 0;
+    state.selectedMusicIndex = Math.min(state.selectedMusicIndex, tracks.length - 1);
+    markMusicDirty();
+    renderMusicView();
+  });
+  main.append(head);
+  const grid = el('div', { class: 'item-edit-grid' });
+  const addInput = (label, key, value, options = {}) => {
+    const control = el('input', { type: 'text', value: value ?? '' });
+    if (options.readOnly) {
+      control.readOnly = true;
+      control.title = '曲目编号创建后固定，避免破坏 #(msc,编号) 指令。';
+    }
+    control.addEventListener('input', () => {
+      selected[key] = key === 'file' ? control.value.trim() : control.value;
+      if (key === 'name') {
+        head.querySelector('h2').textContent = selected.name || '(未命名)';
+        const rowName = list.querySelector(`[data-music-index="${state.selectedMusicIndex}"] .item-list-name`);
+        if (rowName) rowName.textContent = selected.name || '(未命名)';
+      }
+      markMusicDirty();
+      scheduleValidate();
+    });
+    grid.append(el('div', { class: 'field full' }, el('label', null, label), control));
+  };
+  addInput('曲目编号（固定；剧情指令使用 #(msc,编号)）', 'id', String(selected.id), { readOnly: true });
+  addInput('曲名', 'name', selected.name);
+  addInput('音频文件相对路径', 'file', selected.file);
+  const defaultCheck = el('input', { type: 'checkbox', checked: state.musicData.default_track === selected.id });
+  defaultCheck.addEventListener('change', () => {
+    state.musicData.default_track = defaultCheck.checked ? selected.id : 0;
+    markMusicDirty();
+    renderMusicView();
+  });
+  grid.append(el('div', { class: 'field full' }, el('label', null, '开局默认曲目'), el('label', { class: 'item-check' }, defaultCheck, '将此曲设为默认剧情音乐')));
+  const directive = el('code', { class: 'music-directive' }, `#(msc,${selected.id})`);
+  grid.append(el('div', { class: 'field full' }, el('label', null, '剧情中切换到此曲'), directive));
+  main.append(grid);
+}
+
+function addMusicTrack() {
+  const used = new Set(musicTracks().map(track => track.id));
+  let id = 1;
+  while (used.has(id)) id++;
+  musicTracks().push({ id, name: '新曲目', file: 'assets/sounds/' });
+  state.selectedMusicIndex = musicTracks().length - 1;
+  markMusicDirty();
+  renderMusicView();
+}
+
+async function saveMusic() {
+  if (!state.loaded || !state.musicDirty) return true;
+  const endActivity = beginActivity('保存曲库…');
+  try {
+    validateMusicData(state.musicData);
+    if (state.staticMode) {
+      localStorage.setItem(STATIC_MUSIC_KEY, JSON.stringify({ data: state.musicData, savedAt: new Date().toISOString() }));
+      setStatus('曲库已保存到浏览器本地');
+    } else {
+      const result = await fetchJSON('/api/music', { method: 'POST', body: { data: state.musicData } });
+      setStatus(`已保存到 ${result.path}`);
+    }
+    state.musicDirty = false;
+    updateChrome();
+    $('#btnMusicSave')?.classList.remove('primary');
+    toast(state.staticMode ? '曲库已保存到浏览器本地；导出可下载 music.json' : '已保存 assets/data/music.json', 'ok');
+    return true;
+  } catch (err) {
+    setStatus('曲库保存失败');
+    toast(`保存曲库失败：${err.message}`, 'err');
+    return false;
+  } finally {
+    endActivity();
+  }
+}
+
+async function importMusicFile(file) {
+  if (!file) return;
+  try {
+    let text = await file.text();
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    state.musicData = validateMusicData(JSON.parse(text));
+    state.selectedMusicIndex = state.musicData.tracks.length ? 0 : -1;
+    markMusicDirty();
+    renderMusicView();
+    toast(`已导入 ${state.musicData.tracks.length} 首曲目`, 'ok');
+  } catch (err) {
+    toast(`导入 music.json 失败：${err.message}`, 'err');
+  }
+}
+
+function exportMusic() {
+  try {
+    const text = serializeForExport(state.musicData);
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+    const link = el('a', { href: url, download: 'music.json' });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('已下载 music.json', 'ok');
+  } catch (err) {
+    toast(`导出 music.json 失败：${err.message}`, 'err');
+  }
+}
   if (depth !== 0) return '括号没有配对';
   for (const orTerm of splitTopJS(s, '||')) {
     if (!orTerm) return '|| 有一边是空的';
@@ -566,6 +751,7 @@ function validateItemsData(data) {
 
 function markItemsDirty() {
   state.itemsDirty = true;
+  directivePresetTemplate = null;
   updateChrome();
   const saveButton = $('#btnItemSave');
   if (saveButton) saveButton.classList.add('primary');
@@ -905,6 +1091,18 @@ async function loadStaticItems() {
   if (res.status === 404) return { items: [] };
   if (!res.ok) throw new Error(`无法读取 items.json（HTTP ${res.status}）`);
   return validateItemsData(await res.json());
+}
+
+async function loadStaticMusic() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STATIC_MUSIC_KEY) || 'null');
+    if (saved && saved.data) return validateMusicData(saved.data);
+  } catch (err) {
+    throw new Error(`读取浏览器本地曲库失败：${err.message}`);
+  }
+  const res = await fetch(new URL('../music.json', SCRIPT_BASE_URL), { cache: 'no-store' });
+  if (!res.ok) throw new Error(`无法读取 music.json（HTTP ${res.status}）`);
+  return validateMusicData(await res.json());
 }
 
 function updatePathUI() {
@@ -3034,7 +3232,12 @@ function getDirectivePresetTemplate() {
     first.value = '';
     first.textContent = '＋ 插入指令…';
     preset.append(first);
-    for (const group of DIRECTIVE_PRESETS) {
+    const groups = DIRECTIVE_PRESETS.map(group => ({ ...group, items: group.items.slice() }));
+    const itemCommands = itemList().map(item => [`#(get,${item.id}) `, `获得道具：${item.name || item.id}`]);
+    if (itemCommands.length) groups.push({ group: '道具', items: itemCommands });
+    const musicItems = musicTracks().map(track => [`#(msc,${track.id}) `, `音乐：${track.name}`]);
+    if (musicItems.length) groups.push({ group: '音乐曲库', items: musicItems });
+    for (const group of groups) {
       const og = document.createElement('optgroup');
       og.label = group.group;
       for (const [value, label] of group.items) {
@@ -4070,9 +4273,11 @@ function directiveErrors(raw) {
     } else if (name === 'get') {
       if (args.length !== 1 || !args[0])
         out.push({ severity: 'warning', message: `指令 ${full} 需要一个道具编号，如 #(get,1)` });
+      else if (!hasItemDefinition(args[0]))
+        out.push({ severity: 'warning', message: `指令 ${full} 引用了 items.json 中不存在的道具编号` });
     } else if (name === 'msc') {
-      if (args.length !== 1 || !intArg(args[0]) || Number(args[0]) < 0 || Number(args[0]) > 3)
-        out.push({ severity: 'warning', message: `指令 ${full} 的曲号应为 0..3` });
+      if (args.length !== 1 || !intArg(args[0]) || Number(args[0]) < 0 || (Number(args[0]) !== 0 && !musicTrackExists(Number(args[0]))))
+        out.push({ severity: 'warning', message: `指令 ${full} 的曲号应为 0（停止）或 music.json 中已定义的曲目编号` });
     }
   }
   const withoutValid = raw.replace(/[#@]\([^)]*\)/g, '');
@@ -5392,6 +5597,8 @@ function refreshTabContent(tab) {
     refreshTokensView();
   } else if (tab === 'items') {
     renderItemsView();
+  } else if (tab === 'music') {
+    renderMusicView();
   } else if (tab === 'variables') {
     const { byName } = analyzeVariables();
     if (!state.varsSelected || !byName.has(state.varsSelected)) {
@@ -5937,12 +6144,13 @@ async function savePlot() {
 }
 
 async function saveAll() {
-  if (!state.dirty && !state.itemsDirty) {
+  if (!state.dirty && !state.itemsDirty && !state.musicDirty) {
     toast('没有未保存的修改', 'ok');
     return;
   }
   if (state.dirty && !await savePlot()) return;
-  if (state.itemsDirty) await saveItems();
+  if (state.itemsDirty && !await saveItems()) return;
+  if (state.musicDirty) await saveMusic();
 }
 
 function openImportModal() {
@@ -6850,6 +7058,7 @@ function renderAllDerived() {
   updateSelInfo();
   if (panelShown('tokens')) refreshTokensView();
   if (panelShown('items')) renderItemsView();
+  if (panelShown('music')) renderMusicView();
   if (panelShown('variables')) refreshVarsView();
   if (panelShown('issues')) renderIssues();
 }
@@ -6866,14 +7075,20 @@ async function loadPlot() {
       plot = await loadStaticPlot();
       ws = readStaticWorkspace();
       state.itemsData = await loadStaticItems();
+      state.musicData = await loadStaticMusic();
     } else {
       plot = await fetchJSON('/api/plot');
       try { ws = await fetchJSON('/api/workspace'); } catch (e) { /* ignore */ }
       const items = await fetchJSON('/api/items');
       state.itemsData = validateItemsData(items.data);
+      const music = await fetchJSON('/api/music');
+      state.musicData = validateMusicData(music.data);
     }
     state.itemsDirty = false;
+    state.musicDirty = false;
     state.selectedItemIndex = itemList().length ? 0 : -1;
+    state.selectedMusicIndex = musicTracks().length ? 0 : -1;
+    directivePresetTemplate = null;
     const data = plot.data;
     if (!data.nodes || typeof data.nodes !== 'object' || Array.isArray(data.nodes)) data.nodes = {};
     if (typeof data.start_node !== 'string') data.start_node = Object.keys(data.nodes)[0] || '';
@@ -6944,6 +7159,16 @@ function bindEvents() {
   $('#btnItemImport').addEventListener('click', () => $('#itemFileInput').click());
   $('#btnItemExport').addEventListener('click', exportItems);
   $('#itemFilter').addEventListener('input', renderItemsView);
+  $('#btnMusicAdd').addEventListener('click', addMusicTrack);
+  $('#btnMusicSave').addEventListener('click', saveMusic);
+  $('#btnMusicImport').addEventListener('click', () => $('#musicFileInput').click());
+  $('#btnMusicExport').addEventListener('click', exportMusic);
+  $('#musicFilter').addEventListener('input', renderMusicView);
+  $('#musicFileInput').addEventListener('change', async () => {
+    const file = $('#musicFileInput').files?.[0];
+    await importMusicFile(file);
+    $('#musicFileInput').value = '';
+  });
   $('#itemFileInput').addEventListener('change', async () => {
     const file = $('#itemFileInput').files?.[0];
     await importItemsFile(file);
@@ -6954,7 +7179,7 @@ function bindEvents() {
   const inspContentEl = $('#inspContent');
   if (inspContentEl) inspContentEl.addEventListener('scroll', syncInspDirFromScroll, { passive: true });
   $('#btnRefresh').addEventListener('click', async () => {
-    if (state.dirty || state.itemsDirty) {
+    if (state.dirty || state.itemsDirty || state.musicDirty) {
       const msg = state.staticMode
         ? '当前有未保存的修改，重新加载会丢弃它们。确定继续吗？'
         : '当前有未保存的修改，重新从磁盘加载会丢弃它们。确定继续吗？';
@@ -7303,7 +7528,7 @@ function bindEvents() {
     if (e.code === 'Space') state.spaceDown = false;
   });
   window.addEventListener('beforeunload', (e) => {
-    if (state.dirty || state.itemsDirty) {
+    if (state.dirty || state.itemsDirty || state.musicDirty) {
       e.preventDefault();
       e.returnValue = '';
     }

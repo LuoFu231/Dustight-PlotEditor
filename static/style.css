@@ -1430,6 +1430,7 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .item-edit-grid textarea { height: auto; min-height: 84px; padding: 7px 8px; resize: vertical; }
 .item-edit-grid textarea.item-desc { min-height: 112px; }
 .item-check { display: flex; align-items: center; gap: 8px; min-height: var(--vs-h); color: var(--vs-text-2); }
+.music-directive { display: inline-block; padding: 5px 8px; background: var(--vs-bg-input); color: var(--vs-accent-hover); font-family: var(--vs-mono); }
 @media (max-width: 780px) { .items-side { width: 230px; } .item-edit-grid { grid-template-columns: 1fr; } .item-edit-grid .field.full { grid-column: auto; } }
 .empty-panel { margin: 60px auto; text-align: center; color: var(--vs-text-3); max-width: 420px; line-height: 1.8; }
 .panel-head { margin-bottom: 12px; }

@@ -1,0 +1,20 @@
+{
+  "default_track": 1,
+  "tracks": [
+    {
+      "id": 1,
+      "name": "主题曲",
+      "file": "assets/sounds/theme.ogg"
+    },
+    {
+      "id": 2,
+      "name": "溯纹_交响配器",
+      "file": "assets/sounds/溯纹_交响配器.wav"
+    },
+    {
+      "id": 3,
+      "name": "灰烬开场_Ashen_Overture",
+      "file": "assets/sounds/灰烬开场_Ashen_Overture.wav"
+    }
+  ]
+}

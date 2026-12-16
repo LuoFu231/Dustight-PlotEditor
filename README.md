@@ -15,5 +15,5 @@
 ## 说明
 
 - 分词与拼音使用与本地版完全相同的 Python 代码（`jieba` + `pypinyin`，见 `static/py/tokenizer.py`），通过 Pyodide 在浏览器内运行，结果与本地版逐字节一致；首次使用需联网从 CDN 加载 Pyodide（约 5 秒），依赖 wheel 已随仓库放在 `static/vendor/`。
-- 本仓库内容同步自 Dustight 主仓库的 `tools/plot_editor/static`，只包含编辑器静态站点，**不包含 `plot.json`、存档或其它游戏数据**。
+- 本仓库内容同步自 Dustight 主仓库的 `tools/plot_editor/static`，只包含编辑器静态站点与不含音频文件的 `music.json` 元数据，**不包含 `plot.json`、`items.json`、存档或游戏音频资源**。
 - 需要直接读写本地文件、工作区自动备份的完整版本请使用主仓库的 `tools/plot_editor`（`python server.py`）。
