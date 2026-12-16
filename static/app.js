@@ -5886,7 +5886,7 @@ function openHelpModal() {
       ['滚轮 / 缩放按钮', '缩放剧情树画布'],
       ['Ctrl + 滚轮 / Ctrl + + - / Ctrl + 0', '缩放当前标签页（每个标签页独立记忆，Ctrl + 0 重置为 100%）'],
       ['拖动标签页 / 标题栏', '标签页左右拖动可重排；拖出标签栏或拖动面板标题栏，可按居中停靠指引停靠到左 / 右 / 底部、放回标签栏或浮动'],
-      ['左上角工具栏', '撤回 / 回退 / 保存 · 预览 · 「⋯」更多（导入 / 导出 / 重新加载 / 主题 / 帮助）'],
+      ['左上角工具栏', '撤回 / 回退 / 保存 · 预览 · 导入 / 导出 · 重新加载 / 主题 / 帮助'],
     ]),
     card('编辑模式', [
       ['快速模式', '只显示正文（整段）、选项与条件、效果，适合不熟悉文档结构的新手快速上手'],
@@ -8287,7 +8287,7 @@ async function loadPlot() {
 /* --------------------------------------------------------- events */
 
 function closeMenus() {
-  for (const [menuId, btnId] of [['treeMoreMenu', 'btnTreeMore'], ['viewsMenu', 'btnViews'], ['topMoreMenu', 'btnTopMore']]) {
+  for (const [menuId, btnId] of [['viewsMenu', 'btnViews']]) {
     const menu = document.getElementById(menuId);
     const btn = document.getElementById(btnId);
     if (menu) menu.classList.add('hidden');
@@ -8364,8 +8364,6 @@ function bindEvents() {
   if (proBtn) proBtn.addEventListener('click', () => setEditorMode('pro'));
 
   // menus
-  $('#btnTreeMore').addEventListener('click', (e) => { e.stopPropagation(); toggleMenu('treeMoreMenu', 'btnTreeMore'); });
-  $('#btnTopMore').addEventListener('click', (e) => { e.stopPropagation(); toggleMenu('topMoreMenu', 'btnTopMore'); });
   $('#btnViews').addEventListener('click', (e) => {
     e.stopPropagation();
     renderViewsMenu();

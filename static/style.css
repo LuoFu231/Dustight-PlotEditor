@@ -423,9 +423,7 @@ input[type=radio]:disabled { opacity: .45; cursor: default; }
   padding: 0 2px;
 }
 .top-quick .btn.icon-btn { width: 26px; height: 26px; border-radius: var(--vs-radius); }
-.top-more-wrap .btn.icon-btn { font-size: 16px; line-height: 1; letter-spacing: 1px; }
-.top-more-wrap .popover-menu { min-width: 196px; }
-.top-left .top-quick { margin-left: 2px; padding-left: 8px; border-left: 1px solid var(--vs-border); }
+.top-left .top-quick { margin-left: 2px; padding-left: 8px; border-left: 1px solid var(--vs-border); flex-wrap: nowrap; }
 .vs-toolbar__sep { width: 1px; height: 14px; margin: 0 3px; background: var(--vs-border-2); flex: none; }
 .mode-switch { flex: none; height: 26px; padding: 1px; }
 .mode-switch .seg-btn { height: 22px; padding: 0 8px; font-size: 11px; }
@@ -1055,7 +1053,8 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 /* floating */
 .tree-tools {
   position: absolute; left: 12px; bottom: 12px;
-  display: flex; align-items: center; gap: 2px;
+  max-width: calc(100% - 260px);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px;
   background: var(--vs-overlay);
   padding: 3px;
   border: 1px solid var(--vs-border);
@@ -1067,6 +1066,9 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .zoom-label { color: var(--vs-text-3); font-size: 11px; font-family: var(--vs-mono); padding: 0 3px; min-width: 38px; text-align: center; }
 .tree-tools .btn.small { padding: 0 7px; }
 .tree-tools .btn.icon-btn { padding: 0; }
+.tree-check { display: inline-flex; align-items: center; gap: 4px; height: var(--vs-h-sm); padding: 0 6px; color: var(--vs-text-2); font-size: 11px; white-space: nowrap; cursor: pointer; border-radius: var(--vs-radius-sm); }
+.tree-check:hover { background: var(--vs-bg-hover); color: var(--vs-text); }
+.tree-check input { accent-color: var(--vs-accent); margin: 0; }
 #minimap {
   position: absolute; right: 12px; bottom: 12px;
   width: 220px; height: 150px;

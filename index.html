@@ -24,17 +24,12 @@
         <button id="btnSave" class="btn primary icon-btn" title="保存剧情、道具与音乐 (Ctrl+S)" aria-label="保存"><span class="css-icon icon-save"></span></button>
         <span class="vs-toolbar__sep" aria-hidden="true"></span>
         <button id="btnPreview" class="btn ghost icon-btn" title="预览节点（模拟游戏内播放）" aria-label="预览节点"><span class="css-icon icon-preview"></span></button>
-        <div class="menu-wrap top-more-wrap">
-          <button id="btnTopMore" class="btn ghost icon-btn" title="更多操作" aria-label="更多操作" aria-haspopup="true" aria-expanded="false">⋯</button>
-          <div id="topMoreMenu" class="popover-menu hidden" role="menu">
-            <button id="btnImport" class="menu-item" role="menuitem"><span class="mi-icon">⇥</span>导入 plot.json</button>
-            <button id="btnExport" class="menu-item" role="menuitem"><span class="mi-icon">⇤</span>导出 plot.json</button>
-            <div class="menu-sep"></div>
-            <button id="btnRefresh" class="menu-item" role="menuitem"><span class="mi-icon">↻</span>从磁盘重新加载</button>
-            <button id="btnTheme" class="menu-item" role="menuitem"><span class="mi-icon">◐</span>切换主题</button>
-            <button id="btnHelp" class="menu-item" role="menuitem"><span class="mi-icon">?</span>快捷键与格式<kbd>F1</kbd></button>
-          </div>
-        </div>
+        <button id="btnImport" class="btn ghost icon-btn" title="导入 plot.json" aria-label="导入 plot.json"><span class="css-icon icon-import"></span></button>
+        <button id="btnExport" class="btn ghost icon-btn" title="导出 plot.json" aria-label="导出 plot.json"><span class="css-icon icon-export"></span></button>
+        <span class="vs-toolbar__sep" aria-hidden="true"></span>
+        <button id="btnRefresh" class="btn ghost icon-btn" title="从磁盘重新加载" aria-label="从磁盘重新加载"><span class="css-icon icon-refresh"></span></button>
+        <button id="btnTheme" class="btn ghost icon-btn" title="切换主题" aria-label="切换主题"><span class="css-icon icon-theme"></span></button>
+        <button id="btnHelp" class="btn ghost icon-btn" title="快捷键与格式说明 (F1)" aria-label="帮助"><span class="css-icon icon-help"></span></button>
       </div>
     </div>
     <div class="top-actions">
@@ -108,17 +103,12 @@
             <span class="zoom-label" id="zoomLabel">100%</span>
             <button id="btnZoomIn" class="btn small ghost icon-btn" title="放大">＋</button>
           </span>
-          <div class="menu-wrap">
-            <button id="btnTreeMore" class="btn small ghost icon-btn" title="更多画布操作" aria-haspopup="true" aria-expanded="false">⋯</button>
-            <div id="treeMoreMenu" class="popover-menu up hidden" role="menu">
-              <button id="btnFind" class="menu-item" role="menuitem"><span class="mi-icon">⌕</span>搜索节点<kbd>Ctrl+K</kbd></button>
-              <button id="btnLayout" class="menu-item" role="menuitem"><span class="mi-icon">⌗</span>自动整理布局</button>
-              <button id="btnClearLayout" class="menu-item" role="menuitem"><span class="mi-icon">⌫</span>清除节点位置</button>
-              <div class="menu-sep"></div>
-              <label class="menu-check"><input type="checkbox" id="chkAutoLayout" checked>自动布局未定位节点</label>
-              <label class="menu-check"><input type="checkbox" id="chkMinimap" checked>显示小地图</label>
-            </div>
-          </div>
+          <span class="vs-toolbar__sep" aria-hidden="true"></span>
+          <button id="btnFind" class="btn small ghost" title="搜索节点 (Ctrl+K)">搜索</button>
+          <button id="btnLayout" class="btn small ghost" title="自动整理布局">整理</button>
+          <button id="btnClearLayout" class="btn small ghost" title="清除节点位置并重新布局">清除位置</button>
+          <label class="tree-check" title="自动布局未定位节点"><input type="checkbox" id="chkAutoLayout" checked>自动布局</label>
+          <label class="tree-check" title="显示小地图"><input type="checkbox" id="chkMinimap" checked>小地图</label>
         </div>
         <canvas id="minimap" title="小地图（点击可跳转）"></canvas>
         <div id="findBox" class="find-box hidden">
