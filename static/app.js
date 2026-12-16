@@ -1487,7 +1487,7 @@ function renderItemsView() {
         markItemsDirty('删除使用效果');
         renderItemsView();
       });
-      row.append(opSelect, keyControl, valueInput, valueType, deleteEffect);
+      row.append(buildEffectProgramBlock(opSelect.value, opSelect, keyControl, valueInput, valueType, deleteEffect));
       syncValueControls();
       effectsPanel.append(row, conditionWrap, conditionMessage);
     });
@@ -3567,7 +3567,7 @@ function renderInspector() {
         markDirty(); scheduleTreeRender(); scheduleValidate();
       });
       const delBtn = el('button', { class: 'mini-btn e-del', title: '删除效果', on: { click: () => { node.effects.splice(ei, 1); markDirty(); scheduleTreeRender(); scheduleValidate(); rerenderInspector(); } } }, '✕');
-      row.append(opSel, keyInput, valueInput, typeSel, delBtn);
+      row.append(buildEffectProgramBlock(opSel.value, opSel, keyInput, valueInput, typeSel, delBtn));
       syncTypeEnabled();
       effectsSec._content.append(row, condWrap, condMsg);
     });
@@ -3805,6 +3805,19 @@ function parseEffectValue(text, type) {
     return Number.isFinite(n) ? (Number.isInteger(n) ? n : n) : 0;
   }
   return String(text);
+}
+
+function buildEffectProgramBlock(operation, opControl, keyControl, valueControl, typeControl, deleteControl) {
+  const isGet = operation === 'get';
+  const noValue = operation === 'toggle' || isGet;
+  const action = el('div', { class: 'effect-block effect-action' },
+    el('span', { class: 'effect-block-label' }, isGet ? '执行' : operation === 'toggle' ? '对变量' : '执行'), opControl);
+  const target = el('div', { class: 'effect-block effect-target' },
+    el('span', { class: 'effect-block-label' }, isGet ? '发放道具' : '目标变量'), keyControl);
+  const value = el('div', { class: 'effect-block effect-value' },
+    el('span', { class: 'effect-block-label' }, '值'), valueControl, typeControl);
+  value.hidden = noValue;
+  return el('div', { class: 'effect-program' }, action, target, value, deleteControl);
 }
 
 function appendPair(arr) {
@@ -4361,6 +4374,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   const addDirectiveAtCursor = () => {
     const beforeStart = rawArea._richEditor ? rawArea._richEditor.getSelectionOffsets() : null;
     const start = beforeStart ? beforeStart.start : (rawArea.selectionStart ?? rawArea.value.length);
+    const cancelRaw = rawArea.value;
     const before = rawArea.value.slice(0, start);
     let insert = `#(${directiveDefaultArgs('stc').join(',')}) `;
     if (before && !/\s$/.test(before)) insert = ' ' + insert;
@@ -4373,7 +4387,9 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
     const newIndex = matches.findIndex(match => match.index === directiveOffset);
     const chips = [...editor.querySelectorAll('.dir-chip')];
-    if (newIndex >= 0 && chips[newIndex]) openInlineDirective(newIndex, chips[newIndex], { focusType: true });
+    if (newIndex >= 0 && chips[newIndex]) {
+      openInlineDirective(newIndex, chips[newIndex], { focusType: true, cancelRaw, cancelCaret: start });
+    }
   };
   addDirective.addEventListener('click', addDirectiveAtCursor);
   if (rawArea._richEditor && rawArea._richEditor.setHashHandler) {
@@ -4416,7 +4432,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       session.currentRaw = replacement;
       session.inline.dataset.directiveRaw = replacement;
       if (session.codeEl) session.codeEl.textContent = replacement;
-      session.inline.title = `就地编辑 ${replacement}（Enter / Esc 完成）`;
+      session.inline.title = `就地编辑 ${replacement}（Enter / Esc 确认，Backspace 放弃）`;
     }
     if (replacement === match[0]) return;
     const start = match.index;
@@ -4451,6 +4467,8 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
     const match = matches[index];
     if (!match) return;
+    const cancelRaw = openOpts.cancelRaw === undefined ? rawArea.value : openOpts.cancelRaw;
+    const cancelCaret = openOpts.cancelCaret === undefined ? match.index + match[0].length : openOpts.cancelCaret;
     const parts = match[2].split(',').map(value => value.trim());
     const name = parts[0];
     const labels = {
@@ -4461,7 +4479,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     const inline = el('span', {
       class: 'dir-inline-editor',
       contenteditable: 'false',
-      title: `就地编辑 ${match[0]}（Enter / Esc 完成）`,
+      title: `就地编辑 ${match[0]}（Enter / Esc 确认，Backspace 放弃）`,
       dataset: { directiveRaw: match[0] },
     });
     const head = el('span', { class: 'dir-inline-head' });
@@ -4483,6 +4501,8 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       inline,
       index,
       currentRaw: match[0],
+      cancelRaw,
+      cancelCaret,
       codeEl,
       flushes: [],
       cleanup: null,
@@ -4495,6 +4515,14 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       if (target.closest('.vs-select-menu, .vs-dropdown')) return;
       if (target.closest('.dir-chip')) return;
       finishInline(false);
+    }
+    function onDocKeydown(e) {
+      if (e.key !== 'Backspace' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (!target || !target.closest || (!inline.contains(target) && !target.closest('.vs-select-menu, .vs-dropdown'))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      session.cancel();
     }
     const finishInline = (focusChip) => {
       if (activeInlineDirective !== session) return;
@@ -4516,8 +4544,21 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       }
     };
     session.finish = () => finishInline(false);
+    session.cancel = () => {
+      if (activeInlineDirective !== session) return;
+      activeInlineDirective = null;
+      if (typeof session.cleanup === 'function') session.cleanup();
+      rawArea.value = session.cancelRaw;
+      rawArea.dispatchEvent(new Event('input', { bubbles: true }));
+      requestAnimationFrame(() => {
+        if (!editor.isConnected) return;
+        editor.focus({ preventScroll: true });
+        setRichSelectionByRawOffsets(editor, session.cancelCaret, session.cancelCaret);
+      });
+    };
     session.cleanup = () => {
       document.removeEventListener('mousedown', onDocMouseDown, true);
+      document.removeEventListener('keydown', onDocKeydown, true);
       try { if (typeof vsClosePopup === 'function') vsClosePopup(); } catch (e) { /* ignore */ }
     };
     const commit = (nextParts) => replaceAt(index, nextParts.join(','), session);
@@ -4527,7 +4568,9 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       commit(directiveDefaultArgs(nextName));
       finishInline(false);
       const nextChips = [...editor.querySelectorAll('.dir-chip')];
-      if (nextChips[index]) openInlineDirective(index, nextChips[index]);
+      if (nextChips[index]) {
+        openInlineDirective(index, nextChips[index], { cancelRaw: session.cancelRaw, cancelCaret: session.cancelCaret });
+      }
     });
     const addDirective = (match) => {
       const parts = match[2].split(',').map(value => value.trim());
@@ -4653,7 +4696,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
               finishInline(true);
             } else if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey) {
               e.preventDefault();
-              finishInline(true);
+              session.cancel();
             } else if (e.key === 'Enter' && !e.isComposing && e.target && e.target.tagName === 'INPUT') {
               e.preventDefault();
               finishInline(true);
@@ -4676,6 +4719,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
           chip.replaceWith(inline);
           activeInlineDirective = session;
           document.addEventListener('mousedown', onDocMouseDown, true);
+          document.addEventListener('keydown', onDocKeydown, true);
           const typeTrigger = typeSel.closest('.vs-select')?.querySelector('.vs-select-trigger');
           const focusTarget = openOpts.focusType
             ? (typeTrigger || typeSel)
@@ -6184,7 +6228,7 @@ function openHelpModal() {
       ['#(doc,…)', '弹出文档'],
       ['#(get,id)', '获得道具'],
       ['#(msc,N)', '切换背景音乐（0 = 停止）'],
-      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 或正文里手动输入 # 都会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。选项目标节点支持搜索 id 或正文；条件文字表达式在图形编辑上方并双向同步，图形编辑采用 Scratch 式拼接：变量比较 / 道具持有 / 条件分组、满足 / 不满足、且 / 或，变量名和道具编号都可搜索选择，「分组 / 拆组」可手动加括号或展开分组，修改即时生效；函数界面按退格关闭，无参数函数不显示参数区'],
+      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 或正文里手动输入 # 都会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。函数编辑时按 Backspace 会放弃并恢复原文；条件文字表达式在图形编辑上方并双向同步，图形编辑采用 Scratch 式拼接，支持分组 / 拆组；剧情 effects 与消耗品效果均使用 Scratch 风格积木编辑，无值操作不显示值控件。'],
       ['parameter', '单独的 parameter 块会被替换成节点 parameter 变量值'],
     ]),
     card('整段输入 / 自动分行', [
