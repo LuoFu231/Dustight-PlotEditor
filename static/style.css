@@ -1,5 +1,6 @@
 /* ================= VS2026 style tokens ================= */
 :root {
+  color-scheme: dark;
   --vs-bg: #1C1C1C;
   --vs-bg-panel: #252526;
   --vs-bg-elevated: #2D2D30;
@@ -58,6 +59,7 @@
 }
 
 [data-vs-theme="light"] {
+  color-scheme: light;
   --vs-bg: #F3F3F3;
   --vs-bg-panel: #F3F3F3;
   --vs-bg-elevated: #ECECEC;
@@ -188,6 +190,11 @@ select:disabled,
 textarea:disabled { opacity: .5; cursor: default; }
 textarea { height: auto; min-height: 64px; padding: 6px 8px; resize: vertical; line-height: 1.5; }
 select { padding-right: 4px; cursor: pointer; }
+option { background: var(--vs-bg-elevated); color: var(--vs-text); }
+input:-webkit-autofill, textarea:-webkit-autofill {
+  -webkit-text-fill-color: var(--vs-text);
+  box-shadow: 0 0 0 1000px var(--vs-bg-input) inset;
+}
 input[list], input[data-vs-list] { padding-right: 24px; }
 input[list]::-webkit-calendar-picker-indicator { opacity: 0; }
 input[data-vs-list] {
@@ -1470,6 +1477,7 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .effect-condition { display: flex; align-items: center; min-width: 0; padding: 3px 2px 6px; border-bottom: 1px solid var(--vs-border); }
 .effect-condition input { flex: 1; min-width: 0; font-family: var(--vs-input-font); font-size: 11.5px; }
 .condition-tools { display: flex; flex-direction: column; align-items: stretch; gap: 5px; min-width: 0; }
+.condition-editor > input[hidden] { display: none !important; }
 .condition-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .condition-line > input { flex: 1; min-width: 0; }
 .condition-builder-toggle { flex: 0 0 auto; white-space: nowrap; }
@@ -1485,7 +1493,10 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .condition-rule-first { width: 35px; flex: 0 0 35px; color: var(--vs-text-3); font-size: 11px; }
 .scratch-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
 .scratch-first { color: var(--vs-text-3); font-size: 11px; padding-left: 2px; }
-.scratch-block { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; padding: 3px 5px; border-radius: 10px; border: 1px solid rgba(255,255,255,.08); background: var(--vs-accent-bg); }
+.scratch-block { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; padding: 3px 5px; border-radius: 10px; border: 1px solid var(--vs-border-2); background: var(--vs-accent-bg); }
+.scratch-group { align-items: flex-start; flex-wrap: nowrap; background: rgba(145,132,238,.10); }
+.scratch-group-body { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding-left: 4px; border-left: 1px solid var(--vs-border-2); }
+.scratch-group-add { flex: 0 0 auto; margin-top: 3px; }
 .scratch-field { display: inline-flex; align-items: center; gap: 3px; height: var(--vs-h-sm); padding: 0 7px; border: 1px solid transparent; border-radius: 999px; background: rgba(55,148,255,.24); color: var(--vs-text); font-family: var(--vs-input-font); font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .scratch-field::after { content: '▾'; font-size: 9px; opacity: .7; }
 .scratch-field:hover, .scratch-field.is-open { border-color: var(--vs-accent); background: rgba(55,148,255,.36); }

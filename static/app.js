@@ -909,15 +909,23 @@ function splitConditionExpression(expr) {
   return { terms, joins };
 }
 
-function parseConditionForBuilder(expression) {
+function parseConditionForBuilder(expression, nested = false) {
   const source = String(expression || '').trim();
-  if (!source) return { rows: [], error: '' };
+  if (!source) return nested ? { rows: [], error: '分组条件不能为空。' } : { rows: [], error: '' };
   const { terms, joins } = splitConditionExpression(source);
+  if (joins.length !== terms.length - 1) return { rows: [], error: '条件连接符不完整；原文不会被修改。' };
   const rows = [];
   for (let index = 0; index < terms.length; index++) {
-    const atom = stripOuterParensJS(terms[index]);
-    if (splitConditionExpression(atom).joins.length)
-      return { rows: [], error: '此条件包含暂不支持图形化编辑的分组；原文不会被修改。' };
+    const term = terms[index].trim();
+    if (!term) return { rows: [], error: '条件中包含空项；原文不会被修改。' };
+    const atom = stripOuterParensJS(term);
+    if (splitConditionExpression(atom).joins.length) {
+      if (atom === term) return { rows: [], error: '条件连接符不完整；原文不会被修改。' };
+      const sub = parseConditionForBuilder(atom, true);
+      if (sub.error) return { rows: [], error: sub.error };
+      rows.push({ type: 'group', rows: sub.rows, join: joins[index - 1] || '&&' });
+      continue;
+    }
     const item = atom.match(/^(!?)has_item\s*\(\s*(?:"([A-Za-z0-9_-]+)"|([A-Za-z0-9_-]+))\s*\)$/);
     if (item) {
       rows.push({ type: 'item', id: item[2] || item[3], negate: Boolean(item[1]), join: joins[index - 1] || '&&' });
@@ -939,7 +947,11 @@ function parseConditionForBuilder(expression) {
 function conditionBuilderExpression(rows) {
   return rows.map((row, index) => {
     let atom;
-    if (row.type === 'item') {
+    if (row.type === 'group') {
+      const inner = conditionBuilderExpression(Array.isArray(row.rows) ? row.rows : []);
+      if (!inner) throw new Error('请完成分组内的条件');
+      atom = `( ${inner} )`;
+    } else if (row.type === 'item') {
       if (!row.id) throw new Error('请选择道具');
       atom = `${row.negate ? '!' : ''}has_item(${row.id})`;
     } else {
@@ -1037,125 +1049,174 @@ function scratchField(label, options, current, onPick, extraClass, title) {
 }
 
 function makeConditionTools(input) {
-  input.title = '可直接输入条件，或使用「图形化编辑」逐项构建';
-  const line = el('div', { class: 'condition-line' }, input,
-    el('button', { class: 'btn small condition-builder-toggle', type: 'button' }, '图形化编辑'));
-  const panel = el('div', { class: 'condition-builder', hidden: true });
-  const wrapper = el('div', { class: 'condition-tools condition-editor' }, line, panel);
-  const toggle = line.querySelector('button');
-  let rows = [];
-  let loadError = '';
+  input.hidden = true;
+  input.tabIndex = -1;
+  input.setAttribute('aria-hidden', 'true');
+  const panel = el('div', { class: 'condition-builder' });
+  const wrapper = el('div', { class: 'condition-tools condition-editor' }, input, panel);
+  const newVariableRow = () => ({ type: 'variable', key: '', op: '==', value: '', negate: false, join: '&&' });
+  const parsed = parseConditionForBuilder(input.value);
+  let rows = parsed.rows;
+  let loadError = parsed.error;
   let previewOutput = null;
   let validationOutput = null;
+
   const refreshPreview = () => {
     if (!previewOutput) return;
     try {
       previewOutput.textContent = conditionBuilderExpression(rows) || '（无条件）';
       if (validationOutput) validationOutput.textContent = '';
     } catch (error) {
-      previewOutput.textContent = '完成条件后可预览';
+      previewOutput.textContent = '条件尚未填写完整';
       if (validationOutput) validationOutput.textContent = error.message;
     }
   };
 
-  const applyRows = () => {
+  const syncFromRows = () => {
+    let expression;
     try {
-      const expression = conditionBuilderExpression(rows);
+      expression = conditionBuilderExpression(rows);
+    } catch (error) {
+      if (previewOutput) previewOutput.textContent = '条件尚未填写完整';
+      if (validationOutput) validationOutput.textContent = error.message;
+      return false;
+    }
+    if (validationOutput) validationOutput.textContent = '';
+    if (previewOutput) previewOutput.textContent = expression || '（无条件）';
+    loadError = '';
+    if (input.value !== expression) {
       input.value = expression;
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      loadError = '';
-      renderBuilder();
-    } catch (error) {
-      if (validationOutput) validationOutput.textContent = error.message;
     }
+    return true;
   };
 
-  const renderBuilder = () => {
-    closeScratchMenu();
-    panel.textContent = '';
-    if (loadError) panel.append(el('div', { class: 'condition-builder-warning' }, loadError));
-    const controls = el('div', { class: 'condition-builder-actions' });
-    const addRule = el('button', { class: 'btn small', type: 'button', title: '添加条件规则', 'aria-label': '添加条件规则' }, '＋');
-    addRule.addEventListener('click', () => {
-      rows.push({ type: 'variable', key: '', op: '==', value: '', negate: false, join: '&&' });
-      renderBuilder();
-    });
-    const reset = el('button', { class: 'btn small', type: 'button' }, loadError ? '从空白开始' : '清空');
-    reset.addEventListener('click', () => {
-      rows = [];
-      loadError = '';
-      renderBuilder();
-    });
-    controls.append(addRule, reset);
-    panel.append(controls);
-
-    if (!rows.length) panel.append(el('div', { class: 'condition-builder-empty' }, '没有条件：该选项 / 效果始终可用。'));
-    rows.forEach((rule, index) => {
+  const renderRows = (list, container, depth) => {
+    list.forEach((rule, index) => {
+      if (!rule || typeof rule !== 'object') list[index] = newVariableRow();
+      const item = list[index];
+      if (!item.join) item.join = '&&';
       const row = el('div', { class: 'scratch-row' });
       if (index > 0) {
         const joinField = scratchField(
-          (rule.join || '&&') === '||' ? '或' : '且',
+          (item.join || '&&') === '||' ? '或' : '且',
           [{ value: '&&', label: '且' }, { value: '||', label: '或' }],
-          rule.join || '&&',
-          (value) => { rule.join = value; joinField.textContent = value === '||' ? '或' : '且'; refreshPreview(); },
+          item.join || '&&',
+          (value) => { item.join = value; joinField.textContent = value === '||' ? '或' : '且'; syncFromRows(); },
           'scratch-join', '与上一条条件的连接方式',
         );
         row.append(joinField);
       } else {
         row.append(el('span', { class: 'scratch-first' }, '当'));
       }
-      const block = el('div', { class: 'scratch-block' });
+      const block = el('div', { class: 'scratch-block' + (item.type === 'group' ? ' scratch-group' : '') });
       block.append(scratchField(
-        rule.type === 'item' ? '拥有道具' : '变量',
-        [{ value: 'variable', label: '变量比较' }, { value: 'item', label: '道具持有' }],
-        rule.type,
+        item.type === 'item' ? '拥有道具' : item.type === 'group' ? '分组' : '变量',
+        [{ value: 'variable', label: '变量比较' }, { value: 'item', label: '道具持有' }, { value: 'group', label: '条件分组' }],
+        item.type || 'variable',
         (value) => {
-          rule.type = value;
-          if (rule.type === 'item' && !rule.id) rule.id = itemList()[0]?.id || '';
+          if (value === item.type) return;
+          item.type = value;
+          if (value === 'group') {
+            item.rows = [newVariableRow()];
+            delete item.key; delete item.op; delete item.value; delete item.id; delete item.negate;
+          } else if (value === 'item') {
+            delete item.rows; delete item.key; delete item.op; delete item.value;
+            if (!item.id) item.id = itemList()[0]?.id || '';
+            item.negate = Boolean(item.negate);
+          } else {
+            delete item.rows; delete item.id;
+            item.key = item.key || '';
+            item.op = item.op || '==';
+            item.value = item.value ?? '';
+            item.negate = Boolean(item.negate);
+          }
+          syncFromRows();
           renderBuilder();
         },
         'scratch-kind', '选择条件类型',
       ));
-      if (rule.type === 'item') {
-        if (!rule.id && itemList().length) rule.id = itemList()[0].id;
+      if (item.type === 'group') {
+        if (!Array.isArray(item.rows)) item.rows = [newVariableRow()];
+        const groupBody = el('div', { class: 'scratch-group-body' });
+        renderRows(item.rows, groupBody, depth + 1);
+        const groupAdd = el('button', { class: 'mini-btn scratch-group-add', type: 'button', title: '在分组内添加条件', 'aria-label': '在分组内添加条件' }, '＋');
+        groupAdd.addEventListener('click', () => {
+          item.rows.push(newVariableRow());
+          syncFromRows();
+          renderBuilder();
+        });
+        block.append(groupBody, groupAdd);
+      } else if (item.type === 'item') {
+        if (!item.id && itemList().length) item.id = itemList()[0].id;
         const itemInput = el('input', {
-          class: 'scratch-input scratch-item', type: 'text', value: rule.id || '',
+          class: 'scratch-input scratch-item', type: 'text', value: item.id || '',
           list: 'itemIdList', placeholder: '搜索道具编号/名称', 'data-native-undo': true,
         });
-        itemInput.addEventListener('input', () => { rule.id = itemInput.value.trim(); refreshPreview(); });
+        itemInput.addEventListener('input', () => { item.id = itemInput.value.trim(); syncFromRows(); });
         block.append(itemInput);
       } else {
         const variable = el('input', {
-          class: 'scratch-input scratch-var', type: 'text', value: rule.key || '',
+          class: 'scratch-input scratch-var', type: 'text', value: item.key || '',
           list: 'varNameList', placeholder: '搜索/输入变量名', 'data-native-undo': true,
         });
-        variable.addEventListener('input', () => { rule.key = variable.value.trim(); refreshPreview(); });
+        variable.addEventListener('input', () => { item.key = variable.value.trim(); syncFromRows(); });
         const opField = scratchField(
-          rule.op || '==',
+          item.op || '==',
           COND_OPS.map(value => ({ value, label: value })),
-          rule.op || '==',
-          (value) => { rule.op = value; opField.textContent = value; refreshPreview(); },
+          item.op || '==',
+          (value) => { item.op = value; opField.textContent = value; syncFromRows(); },
           'scratch-op', '比较运算符',
         );
         const value = el('input', {
-          class: 'scratch-input scratch-value', type: 'text', value: rule.value || '',
+          class: 'scratch-input scratch-value', type: 'text', value: item.value || '',
           placeholder: '比较值', 'data-native-undo': true,
         });
-        value.addEventListener('input', () => { rule.value = value.value; refreshPreview(); });
+        value.addEventListener('input', () => { item.value = value.value; syncFromRows(); });
         block.append(variable, opField, value);
       }
-      const negField = scratchField(
-        rule.negate ? '不满足' : '满足',
-        [{ value: 'false', label: '满足' }, { value: 'true', label: '不满足' }],
-        String(Boolean(rule.negate)),
-        (value) => { rule.negate = value === 'true'; negField.textContent = rule.negate ? '不满足' : '满足'; refreshPreview(); },
-        'scratch-neg', '是否取反',
-      );
+      row.append(block);
+      if (item.type !== 'group') {
+        const negField = scratchField(
+          item.negate ? '不满足' : '满足',
+          [{ value: 'false', label: '满足' }, { value: 'true', label: '不满足' }],
+          String(Boolean(item.negate)),
+          (value) => { item.negate = value === 'true'; negField.textContent = item.negate ? '不满足' : '满足'; syncFromRows(); },
+          'scratch-neg', '是否取反',
+        );
+        row.append(negField);
+      }
       const remove = el('button', { class: 'mini-btn scratch-remove', type: 'button', title: '删除条件' }, '✕');
-      remove.addEventListener('click', () => { rows.splice(index, 1); renderBuilder(); });
-      row.append(block, negField, remove);
-      panel.append(row);
+      remove.addEventListener('click', () => { list.splice(index, 1); syncFromRows(); renderBuilder(); });
+      row.append(remove);
+      container.append(row);
     });
+  };
+
+  const renderBuilder = () => {
+    closeScratchMenu();
+    panel.textContent = '';
+    panel.dataset.depth = '0';
+    if (loadError) panel.append(el('div', { class: 'condition-builder-warning' }, loadError));
+    const controls = el('div', { class: 'condition-builder-actions' });
+    const addRule = el('button', { class: 'btn small', type: 'button', title: '添加条件规则', 'aria-label': '添加条件规则' }, '＋');
+    addRule.addEventListener('click', () => {
+      rows.push(newVariableRow());
+      syncFromRows();
+      renderBuilder();
+    });
+    const reset = el('button', { class: 'btn small', type: 'button' }, loadError ? '从空白开始' : '清空');
+    reset.addEventListener('click', () => {
+      rows = [];
+      loadError = '';
+      syncFromRows();
+      renderBuilder();
+    });
+    controls.append(addRule, reset);
+    panel.append(controls);
+
+    if (!rows.length) panel.append(el('div', { class: 'condition-builder-empty' }, '没有条件：始终可用。'));
+    renderRows(rows, panel, 0);
 
     const footer = el('div', { class: 'condition-builder-footer' });
     const preview = el('code', { class: 'condition-builder-preview' });
@@ -1163,22 +1224,11 @@ function makeConditionTools(input) {
     previewOutput = preview;
     validationOutput = error;
     refreshPreview();
-    const apply = el('button', { class: 'btn small primary', type: 'button' }, '应用到条件');
-    apply.addEventListener('click', applyRows);
-    footer.append(el('span', { class: 'muted small' }, '生成条件：'), preview, error, apply);
+    footer.append(preview, error);
     panel.append(footer);
   };
 
-  toggle.addEventListener('click', () => {
-    panel.hidden = !panel.hidden;
-    toggle.classList.toggle('primary', !panel.hidden);
-    if (!panel.hidden) {
-      const parsed = parseConditionForBuilder(input.value);
-      rows = parsed.rows;
-      loadError = parsed.error;
-      renderBuilder();
-    }
-  });
+  renderBuilder();
   return wrapper;
 }
 
@@ -1359,7 +1409,7 @@ function renderItemsView() {
       });
       const conditionInput = el('input', {
         class: 'e-condition-input', type: 'text', value: current.condition || '',
-        placeholder: '执行条件（可留空）；如 has_item(id)，或用图形化编辑',
+        placeholder: '执行条件（可留空）',
       });
       const conditionMessage = el('div', { class: 'token-mismatch' });
       const conditionWrap = makeConditionTools(conditionInput);
@@ -3221,7 +3271,7 @@ function renderInspector() {
         const bodyWrap = el('div');
         const condField = el('div', { class: 'field' });
         condField.append(el('label', null, '可用条件（condition，留空 = 总是可用）'));
-        const condInput = el('input', { class: 'r-cond', type: 'text', value: rt.condition || '',  placeholder: '例如 times >= 4 或 has_item(道具编号)，或用图形化编辑' });
+        const condInput = el('input', { class: 'r-cond', type: 'text', value: rt.condition || '', placeholder: '显示条件（可留空）' });
         const condMsg = el('div', { class: 'token-mismatch' });
         const syncCond = () => {
           const err = conditionSyntaxError(condInput.value);
@@ -3343,7 +3393,7 @@ function renderInspector() {
         class: 'choice-cond inline-input',
         type: 'text',
         value: c.condition || '',
-        placeholder: quick ? '显示条件（可留空）；如 times >= 2 或 has_item(道具编号)' : '显示条件（可留空），如 times >= 2 && has_item(道具编号)，或用图形化编辑',
+        placeholder: '显示条件（可留空）',
         title: quick ? '只有条件成立时这个选项才会出现；留空表示始终显示' : '',
       });
       const condMsg = el('div', { class: 'token-mismatch' });
@@ -3430,7 +3480,7 @@ function renderInspector() {
         class: 'e-condition-input',
         type: 'text',
         value: eff.condition || '',
-        placeholder: '执行条件（留空 = 总是）；如 has_item(道具编号)，或用图形化编辑',
+        placeholder: '执行条件（留空 = 总是）',
       });
       const condMsg = el('div', { class: 'token-mismatch' });
       const condWrap = makeConditionTools(condInput);
@@ -4795,7 +4845,7 @@ function openBulkTextModal(opts) {
   modeRow.append(modeSeg, el('label', null, maxChk, '过长再分'), maxNum, el('span', { class: 'muted small' }, '字/行'));
   panel.append(modeRow);
 
-  const input = el('textarea', { class: 'bulk-input', spellcheck: 'false', placeholder: '在这里粘贴或输入整段文字…\n（例如：第一句。第二句！\n新的一段）' });
+  const input = el('textarea', { class: 'bulk-input', spellcheck: 'false', placeholder: '在这里粘贴或输入整段文字…' });
   panel.append(input);
 
   const optRow = el('div', { class: 'bulk-row' });
@@ -5465,7 +5515,7 @@ function renderVarsMain() {
     scheduleWorkspaceSave();
   });
   metaSection.append(el('div', { class: 'field' }, el('label', null, '说明'), descInput));
-  const initInput = el('input', { type: 'text', value: meta.initial ?? '', placeholder: '例如 0 / true / 空字符串 / 某个默认字符串' });
+  const initInput = el('input', { type: 'text', value: meta.initial ?? '', placeholder: '初始值' });
   initInput.addEventListener('input', () => {
     state.varMeta[name] = { ...(state.varMeta[name] || {}), initial: initInput.value };
     recordHistory('修改变量初始值', { mergeKey: `var-init:${name}` });
@@ -5869,7 +5919,7 @@ function issueFieldSelector(field) {
   switch (field) {
     case 'raw': return '.rich-editor, .raw-input';
     case 'code': return '.code-input';
-    case 'condition': return '.r-cond, .choice-cond';
+    case 'condition': return '.condition-editor';
     case 'text': return '.choice-text';
     case 'to_id': return '.choice-target';
     case 'op': return '.e-op';
@@ -6071,7 +6121,7 @@ function openHelpModal() {
       ['#(doc,…)', '弹出文档'],
       ['#(get,id)', '获得道具'],
       ['#(msc,N)', '切换背景音乐（0 = 停止）'],
-      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。选项目标节点支持搜索 id 或正文；条件「图形化编辑」采用 Scratch 式拼接字段，变量名和道具编号都可搜索选择'],
+      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。选项目标节点支持搜索 id 或正文；条件只保留 Scratch 式图形化编程：变量比较 / 道具持有 / 条件分组、满足 / 不满足、且 / 或，变量名和道具编号都可搜索选择，修改即时生效'],
       ['parameter', '单独的 parameter 块会被替换成节点 parameter 变量值'],
     ]),
     card('整段输入 / 自动分行', [
@@ -7479,7 +7529,7 @@ function openImportModal() {
   );
   body.append(filePicker);
   body.append(el('label', { class: 'field-label' }, '或直接粘贴 plot.json 内容'));
-  const area = el('textarea', { placeholder: '{\n  "start_node": "...",\n  "nodes": { ... }\n}' });
+  const area = el('textarea', { placeholder: '在此粘贴 plot.json 内容…' });
   body.append(area);
   fileInput.addEventListener('change', () => {
     const f = fileInput.files && fileInput.files[0];
@@ -7715,7 +7765,7 @@ function openPreviewModal() {
   segments.forEach((s, i) => segSelect.append(el('option', { value: String(i) }, s.label)));
   const firstVisible = segments.findIndex(s => flattenRawTokens(s.raw).some(t => String(t).trim()));
   if (firstVisible > 0) segSelect.value = String(firstVisible);
-  const paramInput = el('input', { type: 'text', value: node.parameter ? (state.varMeta[node.parameter]?.initial || '（parameter）') : '', placeholder: 'parameter 替换示例值' });
+  const paramInput = el('input', { type: 'text', value: node.parameter ? (state.varMeta[node.parameter]?.initial || '（parameter）') : '', placeholder: 'parameter 替换值' });
   const alignSel = opts([
     { value: 'left', label: '左对齐' },
     { value: 'center', label: '居中' },
