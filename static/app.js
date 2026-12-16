@@ -3554,7 +3554,30 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   custom.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); doInsertCustom(); }
   });
-  bar.append(preset, custom, insertBtn);
+  const visualPanel = el('div', { class: 'directive-visual-panel', hidden: true });
+  const visualToggle = el('button', { class: 'btn small', type: 'button' }, '可视化指令');
+  const commandOptions = [
+    { value: 'stc', label: '逐字速度' }, { value: 'sts', label: '句间停顿' },
+    { value: 'fcl', label: '文字颜色' }, { value: 'bcl', label: '背景颜色' },
+    { value: 'stl', label: '文字对齐' }, { value: 'cls', label: '清屏' },
+    { value: 'fbk', label: '时间回溯' }, { value: 'sgm', label: '小游戏' },
+    { value: 'doc', label: '文档显示' }, { value: 'get', label: '获得道具' },
+    { value: 'msc', label: '切换音乐' },
+  ];
+  const insertKind = opts(commandOptions, 'stc');
+  insertKind.title = '选择要插入的剧本指令';
+  const insertVisual = el('button', { class: 'btn small primary', type: 'button' }, '＋ 添加指令');
+  insertVisual.addEventListener('click', () => {
+    const defaults = {
+      stc: 'stc,31', sts: 'sts,186', fcl: 'fcl,255,255,255', bcl: 'bcl,8,8,8',
+      stl: 'stl,l', cls: 'cls', fbk: 'fbk', sgm: 'sgm,1', doc: 'doc,b',
+      get: `get,${itemList()[0]?.id ?? ''}`, msc: 'msc,0',
+    };
+    insertAtCursor(rawArea, `#(${defaults[insertKind.value]}) `);
+    onChanged();
+    rawArea.focus();
+  });
+  bar.append(preset, custom, insertBtn, visualToggle, insertKind, insertVisual);
   if (nodeParam) {
     const pbtn = el('button', {
       class: 'btn small',
@@ -3577,7 +3600,139 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     });
     bar.append(pbtn);
   }
-  return bar;
+  const tools = el('div', { class: 'directive-tools' }, bar, visualPanel);
+  const renderVisualDirectives = () => {
+    if (visualPanel.hidden) return;
+    visualPanel.textContent = '';
+    const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+    const replaceAt = (directiveIndex, args) => {
+      const current = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+      const match = current[directiveIndex];
+      if (!match) return;
+      const replacement = `${match[1]}(${args})`;
+      const start = match.index;
+      const end = start + match[0].length;
+      const beforeCaret = rawArea.selectionStart ?? rawArea.value.length;
+      rawArea.value = rawArea.value.slice(0, start) + replacement + rawArea.value.slice(end);
+      const delta = replacement.length - match[0].length;
+      if (beforeCaret > end) rawArea.setSelectionRange(beforeCaret + delta, beforeCaret + delta);
+      else rawArea.setSelectionRange(beforeCaret, beforeCaret);
+      rawArea.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const arg = (parts, index, fallback = '') => parts[index] ?? fallback;
+    const numeric = (value, { min = 0, max = 100000, step = 1 } = {}) =>
+      el('input', { class: 'directive-value', type: 'number', min: String(min), max: String(max), step: String(step), value, title: '数值' });
+    const addDirective = (match, index) => {
+      const parts = match[2].split(',').map(value => value.trim());
+      const name = parts[0];
+      const card = el('div', { class: 'directive-card' });
+      const labels = {
+        stc: '逐字速度', sts: '句间停顿', fcl: '文字颜色', bcl: '背景颜色', stl: '文字对齐',
+        cls: '清屏', fbk: '时间回溯', sgm: '小游戏', doc: '文档显示', get: '获得道具', msc: '切换音乐',
+      };
+      card.append(el('div', { class: 'directive-card-title' },
+        el('strong', null, labels[name] || '未知指令'),
+        el('code', null, match[0])));
+      const controls = el('div', { class: 'directive-card-controls' });
+      const commit = (nextParts) => replaceAt(index, nextParts.join(','));
+      if (name === 'stc' || name === 'sts') {
+        const value = numeric(arg(parts, 1, name === 'stc' ? '31' : '186'));
+        controls.append(value, el('span', { class: 'muted small' }, '毫秒', name === 'stc' ? ' / 每个字' : ' / 句'));
+        value.addEventListener('change', () => commit([name, String(Math.max(0, Number(value.value) || 0))]));
+      } else if (name === 'fcl' || name === 'bcl') {
+        const channel = [1, 2, 3].map((partIndex, channelIndex) => {
+          const fallback = name === 'bcl' ? '8' : '255';
+          const control = numeric(arg(parts, partIndex, fallback), { min: 0, max: 255 });
+          control.addEventListener('change', () => {
+            const rgb = channel.map((entry, i) => i === channelIndex ? String(Math.max(0, Math.min(255, Number(control.value) || 0))) : entry.value);
+            commit([name, ...rgb]);
+          });
+          return control;
+        });
+        const color = el('input', { class: 'directive-color', type: 'color', value: `#${channel.map(value => Math.round(Number(value.value) || 0).toString(16).padStart(2, '0')).join('')}` });
+        color.title = '点选颜色';
+        color.addEventListener('change', () => {
+          const hex = color.value;
+          const rgb = [1, 3, 5].map(offset => String(parseInt(hex.slice(offset, offset + 2), 16)));
+          channel.forEach((value, i) => { value.value = rgb[i]; });
+          commit([name, ...rgb]);
+        });
+        controls.append(color, ...channel, el('span', { class: 'muted small' }, 'RGB（0–255）'));
+      } else if (name === 'stl') {
+        const align = opts([
+          { value: 'l', label: '左对齐' }, { value: 'm', label: '居中' }, { value: 'r', label: '右对齐' },
+        ], arg(parts, 1, 'l'));
+        align.addEventListener('change', () => commit([name, align.value]));
+        controls.append(align);
+      } else if (name === 'cls' || name === 'fbk') {
+        controls.append(el('span', { class: 'muted small' }, name === 'cls' ? '清除当前剧情画面' : '触发时间回溯效果'));
+      } else if (name === 'sgm') {
+        const kind = opts([
+          { value: '1', label: '小游戏 1' }, { value: '2', label: '卡牌对战' },
+          { value: '3', label: '小游戏 3' }, { value: '4', label: '寝室小游戏' },
+          { value: '5', label: '小游戏 5' }, { value: '6', label: '小卖部' },
+        ], arg(parts, 1, '1'));
+        const detail = opts(arg(parts, 1) === '2'
+          ? Array.from({ length: 7 }, (_, i) => ({ value: String(i), label: `对战 ${i + 1}` }))
+          : [{ value: 'b', label: '男生寝室' }, { value: 'g', label: '女生寝室' }], arg(parts, 2, '0'));
+        const syncGame = () => {
+          const value = kind.value === '2' ? ['2', detail.value] : kind.value === '4' ? ['4', detail.value] : [kind.value];
+          commit(['sgm', ...value]);
+        };
+        kind.addEventListener('change', () => {
+          const second = kind.value === '2'
+            ? Array.from({ length: 7 }, (_, i) => ({ value: String(i), label: `对战 ${i + 1}` }))
+            : [{ value: 'b', label: '男生寝室' }, { value: 'g', label: '女生寝室' }];
+          detail.replaceChildren(...second.map(option => el('option', { value: option.value }, option.label)));
+          detail.hidden = kind.value !== '2' && kind.value !== '4';
+          if (kind.value === '2') detail.value = '0';
+          else if (kind.value === '4') detail.value = 'b';
+          syncGame();
+        });
+        detail.hidden = kind.value !== '2' && kind.value !== '4';
+        detail.addEventListener('change', syncGame);
+        controls.append(kind, detail);
+      } else if (name === 'doc') {
+        const mode = opts([{ value: 'b', label: '开始显示文档' }, { value: 'e', label: '结束显示文档' }], arg(parts, 1, 'b'));
+        mode.addEventListener('change', () => commit([name, mode.value]));
+        controls.append(mode);
+      } else if (name === 'get') {
+        const options = itemList().map(item => ({ value: item.id, label: `${item.name || item.id} [${item.id}]` }));
+        if (arg(parts, 1) && !hasItemDefinition(arg(parts, 1))) options.push({ value: arg(parts, 1), label: `${arg(parts, 1)}（未定义）` });
+        const item = opts(options, arg(parts, 1), '选择道具…');
+        item.addEventListener('change', () => commit([name, item.value]));
+        controls.append(item);
+      } else if (name === 'msc') {
+        const options = [{ value: '0', label: '停止音乐' }, ...musicTracks().map(track => ({ value: String(track.id), label: track.name }))];
+        const track = opts(options, arg(parts, 1, '0'));
+        track.addEventListener('change', () => commit([name, track.value]));
+        controls.append(track);
+      } else {
+        controls.append(el('span', { class: 'muted small' }, '暂不支持可视化编辑；此指令已保留在正文中。'));
+      }
+      const remove = el('button', { class: 'mini-btn directive-remove', type: 'button', title: '删除该指令' }, '✕');
+      remove.addEventListener('click', () => {
+        const current = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+        const target = current[index];
+        if (!target) return;
+        rawArea.value = rawArea.value.slice(0, target.index) + rawArea.value.slice(target.index + target[0].length);
+        rawArea.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      card.append(controls, remove);
+      visualPanel.append(card);
+    };
+    if (!matches.length) visualPanel.append(el('div', { class: 'directive-visual-empty' }, '这行正文没有指令。可从上方选择一种指令后添加。'));
+    matches.forEach(addDirective);
+    const unknown = matches.filter(match => !KNOWN_DIRECTIVES.has(match[2].split(',')[0].trim()));
+    if (unknown.length) visualPanel.append(el('div', { class: 'directive-visual-note' }, `${unknown.length} 条未知指令以原始文本保留；不会自动修改。`));
+  };
+  visualToggle.addEventListener('click', () => {
+    visualPanel.hidden = !visualPanel.hidden;
+    visualToggle.classList.toggle('primary', !visualPanel.hidden);
+    renderVisualDirectives();
+  });
+  rawArea.addEventListener('input', renderVisualDirectives);
+  return tools;
 }
 
 function insertAtCursor(area, text) {

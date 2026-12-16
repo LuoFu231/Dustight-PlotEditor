@@ -1898,3 +1898,17 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
     transition-duration: .001ms !important;
   }
 }
+.directive-visual-panel { display: flex; flex-direction: column; gap: 5px; padding: 8px; margin: 0 0 8px; border-left: 2px solid var(--vs-accent); background: var(--vs-bg-panel); }
+.directive-visual-panel[hidden] { display: none; }
+.directive-card { display: grid; grid-template-columns: minmax(0, 1fr) 22px; align-items: center; gap: 6px; padding: 6px 2px; border-bottom: 1px solid var(--vs-border); }
+.directive-card:last-of-type { border-bottom: 0; }
+.directive-card-title { display: flex; align-items: center; gap: 7px; min-width: 0; margin-bottom: 4px; }
+.directive-card-title strong { color: var(--vs-text-2); font-size: 11px; font-weight: 600; }
+.directive-card-title code { min-width: 0; overflow: hidden; color: var(--vs-text-3); font: 10px var(--vs-mono); text-overflow: ellipsis; white-space: nowrap; }
+.directive-card-controls { grid-column: 1; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.directive-card-controls select { width: auto; min-width: 100px; max-width: 220px; height: var(--vs-h-sm); padding: 0 6px; font-size: 11px; }
+.directive-card-controls .directive-value { width: 72px; height: var(--vs-h-sm); padding: 0 5px; font: 11px var(--vs-mono); }
+.directive-card-controls .directive-color { width: 34px; height: var(--vs-h-sm); padding: 2px; border: 1px solid var(--vs-border-2); border-radius: var(--vs-radius-sm); background: var(--vs-bg-input); }
+.directive-remove { grid-column: 2; grid-row: 1 / span 2; }
+.directive-visual-empty, .directive-visual-note { color: var(--vs-text-3); font-size: 11px; line-height: 1.5; }
+.directive-visual-note { color: var(--vs-warning); }
