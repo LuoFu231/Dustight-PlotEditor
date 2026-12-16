@@ -31,6 +31,7 @@ const PYODIDE_WHEELS = [
 const KNOWN_DIRECTIVES = new Set([
   'fcl', 'bcl', 'stc', 'sts', 'stl', 'cls', 'sgm', 'fbk', 'doc', 'get', 'msc',
 ]);
+const ITEM_TYPES = ['物品', '文档', '卡牌盒', '消耗品'];
 
 const BUILTIN_VARS = {
   is_game_1_win: { type: 'bool', desc: '小游戏 1 通关结果（C++ 写入）' },
@@ -711,10 +712,85 @@ function hasItemDefinition(id) {
 }
 
 let conditionSuggestionId = 0;
-function makeItemConditionPicker(input) {
+const INVERSE_CONDITION_OP = { '==': '!=', '!=': '==', '>': '<=', '<=': '>', '<': '>=', '>=': '<' };
+
+function splitConditionExpression(expr) {
+  const terms = [];
+  const joins = [];
+  let start = 0;
+  let depth = 0;
+  let quote = '';
+  let escaped = false;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(') { depth++; continue; }
+    if (ch === ')') { depth--; continue; }
+    if (depth === 0 && (expr.startsWith('&&', i) || expr.startsWith('||', i))) {
+      terms.push(expr.slice(start, i).trim());
+      joins.push(expr.slice(i, i + 2));
+      start = i + 2;
+      i++;
+    }
+  }
+  terms.push(expr.slice(start).trim());
+  return { terms, joins };
+}
+
+function parseConditionForBuilder(expression) {
+  const source = String(expression || '').trim();
+  if (!source) return { rows: [], error: '' };
+  const { terms, joins } = splitConditionExpression(source);
+  const rows = [];
+  for (let index = 0; index < terms.length; index++) {
+    const atom = stripOuterParensJS(terms[index]);
+    if (splitConditionExpression(atom).joins.length)
+      return { rows: [], error: '此条件包含暂不支持图形化编辑的分组；原文不会被修改。' };
+    const item = atom.match(/^(!?)has_item\s*\(\s*(?:"([A-Za-z0-9_-]+)"|([A-Za-z0-9_-]+))\s*\)$/);
+    if (item) {
+      rows.push({ type: 'item', id: item[2] || item[3], negate: Boolean(item[1]), join: joins[index - 1] || '&&' });
+      continue;
+    }
+    const comparison = atom.match(/^(\S+)\s+(==|!=|>=|<=|>|<)\s+([\s\S]+)$/);
+    if (!comparison) return { rows: [], error: '此条件包含暂不支持图形化编辑的写法；原文不会被修改。' };
+    const [, key, sourceOp, value] = comparison;
+    const negate = sourceOp in INVERSE_CONDITION_OP && ['!=', '<=', '>='].includes(sourceOp);
+    rows.push({ type: 'variable', key, op: negate ? INVERSE_CONDITION_OP[sourceOp] : sourceOp,
+      value: value.trim(), negate, join: joins[index - 1] || '&&' });
+  }
+  if (joins.length !== rows.length - 1) return { rows: [], error: '条件连接符不完整；原文不会被修改。' };
+  return { rows, error: '' };
+}
+
+function conditionBuilderExpression(rows) {
+  return rows.map((row, index) => {
+    let atom;
+    if (row.type === 'item') {
+      if (!row.id) throw new Error('请选择道具');
+      atom = `${row.negate ? '!' : ''}has_item(${row.id})`;
+    } else {
+      const key = String(row.key || '').trim();
+      const value = String(row.value ?? '').trim();
+      if (!key) throw new Error('请填写变量名');
+      if (!value) throw new Error('请填写比较值');
+      const op = row.negate ? INVERSE_CONDITION_OP[row.op] : row.op;
+      if (!op) throw new Error('请选择有效的比较方式');
+      atom = `${key} ${op} ${value}`;
+    }
+    return index === 0 ? atom : `${row.join || '&&'} ${atom}`;
+  }).join(' ');
+}
+
+function makeConditionTools(input) {
   const listId = `conditionItemList${++conditionSuggestionId}`;
   input.setAttribute('list', listId);
-  input.title = '输入 has_item( 可从当前道具编号建议中选择；条件可与变量条件用 && / || 组合。';
+  input.title = '可直接输入条件，或使用「图形化编辑」逐项构建';
   const picker = el('datalist', { id: listId });
   for (const item of itemList()) {
     if (!item || typeof item.id !== 'string') continue;
@@ -724,7 +800,108 @@ function makeItemConditionPicker(input) {
       el('option', { value: `!has_item(${item.id})`, label: `未拥有：${label}` }),
     );
   }
-  return picker;
+  const line = el('div', { class: 'condition-line' }, input,
+    el('button', { class: 'btn small condition-builder-toggle', type: 'button' }, '图形化编辑'), picker);
+  const panel = el('div', { class: 'condition-builder', hidden: true });
+  const wrapper = el('div', { class: 'condition-tools condition-editor' }, line, panel);
+  const toggle = line.querySelector('button');
+  let rows = [];
+  let loadError = '';
+  let previewOutput = null;
+  let validationOutput = null;
+  const refreshPreview = () => {
+    if (!previewOutput) return;
+    try {
+      previewOutput.textContent = conditionBuilderExpression(rows) || '（无条件）';
+      if (validationOutput) validationOutput.textContent = '';
+    } catch (error) {
+      previewOutput.textContent = '完成条件后可预览';
+      if (validationOutput) validationOutput.textContent = error.message;
+    }
+  };
+  const renderBuilder = () => {
+    panel.textContent = '';
+    if (loadError) panel.append(el('div', { class: 'condition-builder-warning' }, loadError));
+    const controls = el('div', { class: 'condition-builder-actions' });
+    const addRule = el('button', { class: 'btn small', type: 'button' }, '＋ 添加条件');
+    addRule.addEventListener('click', () => {
+      rows.push({ type: 'variable', key: '', op: '==', value: '', negate: false, join: '&&' });
+      renderBuilder();
+    });
+    const reset = el('button', { class: 'btn small', type: 'button' }, loadError ? '从空白开始' : '清空');
+    reset.addEventListener('click', () => { rows = []; loadError = ''; renderBuilder(); });
+    controls.append(addRule, reset);
+    panel.append(controls);
+    if (!rows.length) panel.append(el('div', { class: 'condition-builder-empty' }, '没有条件：该选项 / 效果始终可用。'));
+    rows.forEach((rule, index) => {
+      const row = el('div', { class: 'condition-rule' });
+      if (index > 0) {
+        const join = opts([{ value: '&&', label: '且' }, { value: '||', label: '或' }], rule.join || '&&');
+        join.title = '与上一条条件的关系';
+        join.addEventListener('change', () => { rule.join = join.value; refreshPreview(); });
+        row.append(join);
+      } else row.append(el('span', { class: 'condition-rule-first' }, '当'));
+      const kind = opts([{ value: 'variable', label: '变量比较' }, { value: 'item', label: '道具持有' }], rule.type);
+      kind.addEventListener('change', () => {
+        rule.type = kind.value;
+        if (rule.type === 'item' && !rule.id) rule.id = itemList()[0]?.id || '';
+        renderBuilder();
+      });
+      row.append(kind);
+      if (rule.type === 'item') {
+        if (!rule.id && itemList().length) rule.id = itemList()[0].id;
+        const itemOptions = itemList().map(item => ({ value: item.id, label: `${item.name || item.id} [${item.id}]` }));
+        if (rule.id && !hasItemDefinition(rule.id)) itemOptions.push({ value: rule.id, label: `${rule.id}（未定义）` });
+        const itemSelect = opts(itemOptions, rule.id, itemOptions.length ? undefined : '请先导入道具表');
+        itemSelect.className = 'condition-rule-source';
+        itemSelect.addEventListener('change', () => { rule.id = itemSelect.value; refreshPreview(); });
+        row.append(itemSelect);
+      } else {
+        const variable = el('input', { class: 'condition-rule-source', type: 'text', value: rule.key || '', list: 'varNameList', placeholder: '变量名' });
+        variable.addEventListener('input', () => { rule.key = variable.value; refreshPreview(); });
+        const op = opts(COND_OPS.map(value => ({ value, label: value })), rule.op || '==');
+        op.addEventListener('change', () => { rule.op = op.value; refreshPreview(); });
+        const value = el('input', { class: 'condition-rule-value', type: 'text', value: rule.value || '', placeholder: '比较值' });
+        value.addEventListener('input', () => { rule.value = value.value; refreshPreview(); });
+        row.append(variable, op, value);
+      }
+      const negate = opts([{ value: 'false', label: '满足' }, { value: 'true', label: '不满足' }], String(Boolean(rule.negate)));
+      negate.title = '是否取反';
+      negate.addEventListener('change', () => { rule.negate = negate.value === 'true'; refreshPreview(); });
+      const remove = el('button', { class: 'mini-btn', type: 'button', title: '删除条件' }, '✕');
+      remove.addEventListener('click', () => { rows.splice(index, 1); renderBuilder(); });
+      row.append(negate, remove);
+      panel.append(row);
+    });
+    const footer = el('div', { class: 'condition-builder-footer' });
+    const preview = el('code', { class: 'condition-builder-preview' });
+    const error = el('span', { class: 'condition-builder-error' });
+    previewOutput = preview;
+    validationOutput = error;
+    refreshPreview();
+    const apply = el('button', { class: 'btn small primary', type: 'button' }, '应用到条件');
+    apply.addEventListener('click', () => {
+      try {
+        input.value = conditionBuilderExpression(rows);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        loadError = '';
+        renderBuilder();
+      } catch (exception) { error.textContent = exception.message; }
+    });
+    footer.append(el('span', { class: 'muted small' }, '生成条件：'), preview, error, apply);
+    panel.append(footer);
+  };
+  toggle.addEventListener('click', () => {
+    panel.hidden = !panel.hidden;
+    toggle.classList.toggle('primary', !panel.hidden);
+    if (!panel.hidden) {
+      const parsed = parseConditionForBuilder(input.value);
+      rows = parsed.rows;
+      loadError = parsed.error;
+      renderBuilder();
+    }
+  });
+  return wrapper;
 }
 
 function validateItemsData(data) {
@@ -744,6 +921,17 @@ function validateItemsData(data) {
     if (item.doc !== undefined && (!Array.isArray(item.doc) || !item.doc.every(line => typeof line === 'string'))) {
       throw new Error(`items[${index}].doc 必须是字符串数组`);
     }
+    if (item.effects !== undefined && !Array.isArray(item.effects)) throw new Error(`items[${index}].effects 必须是数组`);
+    for (const [effectIndex, effect] of (item.effects || []).entries()) {
+      if (!effect || typeof effect !== 'object' || Array.isArray(effect)) throw new Error(`items[${index}].effects[${effectIndex}] 必须是对象`);
+      if (!['set', 'add', 'sub', 'toggle', 'get'].includes(effect.op)) throw new Error(`items[${index}].effects[${effectIndex}].op 无效`);
+      if (typeof effect.key !== 'string' || !effect.key.trim()) throw new Error(`items[${index}].effects[${effectIndex}].key 不能为空`);
+      if (effect.condition !== undefined && typeof effect.condition !== 'string') throw new Error(`items[${index}].effects[${effectIndex}].condition 必须是字符串`);
+      if (!['toggle', 'get'].includes(effect.op) && !['boolean', 'number', 'string'].includes(typeof effect.value))
+        throw new Error(`items[${index}].effects[${effectIndex}].value 必须是数字、布尔值或字符串`);
+    }
+    if (item.type === '消耗品' && (!Array.isArray(item.effects) || item.effects.length === 0))
+      throw new Error(`消耗品「${item.name || item.id}」至少需要一个使用效果`);
   }
   return data;
 }
@@ -772,7 +960,8 @@ function renderItemsView() {
     const row = el('button', { class: 'item-list-row' + (state.selectedItemIndex === index ? ' active' : ''), type: 'button', dataset: { itemIndex: String(index) } },
       el('span', { class: 'item-list-id' }, item.id),
       el('span', { class: 'item-list-name' }, item.name || '(未命名)'),
-      item.box ? el('span', { class: 'pill' }, '盒') : null,
+      item.box || item.type === '卡牌盒' ? el('span', { class: 'pill' }, '卡牌盒') : null,
+      item.type === '消耗品' ? el('span', { class: 'pill' }, '消耗品') : null,
     );
     row.addEventListener('click', () => {
       state.selectedItemIndex = index;
@@ -822,21 +1011,101 @@ function renderItemsView() {
     grid.append(el('div', { class: `field${options.full ? ' full' : ''}` }, el('label', null, label), control));
   };
   addInput('编号（固定）', 'id', selected.id, { readOnly: true });
-  addInput('类型', 'type', selected.type || '');
-  addInput('名称', 'name', selected.name || '');
-  addInput('描述', 'desc', selected.desc || '', { multiline: true, rows: 4, full: true, class: 'item-desc' });
-  const box = el('input', { type: 'checkbox', checked: Boolean(selected.box) });
-  box.addEventListener('change', () => {
-    if (box.checked) selected.box = true;
+  const typeSelect = opts(ITEM_TYPES, selected.type || '物品');
+  typeSelect.addEventListener('change', () => {
+    selected.type = typeSelect.value;
+    if (selected.type === '卡牌盒') selected.box = true;
     else delete selected.box;
-    const badge = head.querySelector('.pill');
     markItemsDirty();
     renderItemsView();
-    state.selectedItemIndex = items.indexOf(selected);
   });
-  grid.append(el('div', { class: 'field' }, el('label', null, '卡牌盒道具'), el('label', { class: 'item-check' }, box, '标记为卡牌盒')));
-  addInput('文档全文（每行一条；留空表示非文档）', 'doc', Array.isArray(selected.doc) ? selected.doc.join('\n') : '', { multiline: true, rows: 8, full: true });
+  grid.append(el('div', { class: 'field' }, el('label', null, '类型'), typeSelect));
+  addInput('名称', 'name', selected.name || '');
+  addInput('描述', 'desc', selected.desc || '', { multiline: true, rows: 4, full: true, class: 'item-desc' });
   main.append(grid);
+
+  if (selected.type === '文档') {
+    addInput('文档全文（每行一条）', 'doc', Array.isArray(selected.doc) ? selected.doc.join('\n') : '', { multiline: true, rows: 8, full: true });
+  }
+  if (selected.type === '消耗品') {
+    if (!Array.isArray(selected.effects)) selected.effects = [];
+    const effectsPanel = el('section', { class: 'item-effects' });
+    const effectsHead = el('div', { class: 'item-effects-head' },
+      el('strong', null, '使用效果'), el('span', { class: 'spacer' }),
+      el('button', { class: 'btn small primary' }, '＋ 添加效果'));
+    effectsHead.querySelector('button').addEventListener('click', () => {
+      selected.effects.push({ op: 'set', key: '', value: 0 });
+      markItemsDirty();
+      renderItemsView();
+    });
+    effectsPanel.append(effectsHead);
+    if (!selected.effects.length) effectsPanel.append(el('div', { class: 'empty-list' }, '使用消耗品时执行；请至少添加一个效果。'));
+    selected.effects.forEach((effectRaw, effectIndex) => {
+      if (!effectRaw || typeof effectRaw !== 'object' || Array.isArray(effectRaw))
+        selected.effects[effectIndex] = { op: 'set', key: '', value: 0 };
+      const effect = selected.effects[effectIndex];
+      const row = el('div', { class: 'effect-row item-effect-row' });
+      const op = opts([
+        { value: 'set', label: '设置' }, { value: 'add', label: '增加' },
+        { value: 'sub', label: '减少' }, { value: 'toggle', label: '取反' },
+        { value: 'get', label: '获得道具' },
+      ], effect.op || 'set');
+      op.className = 'e-op';
+      let key;
+      if (effect.op === 'get') {
+        key = opts(itemList().map(item => ({ value: item.id, label: `${item.id} · ${item.name || item.id}` })), effect.key || '', '选择道具…');
+        if (effect.key && !hasItemDefinition(effect.key)) key.append(el('option', { value: effect.key }, `${effect.key} · (未定义)`));
+        key.value = effect.key || '';
+      } else key = el('input', { class: 'e-key', type: 'text', list: 'varNameList', value: effect.key || '', placeholder: '变量名' });
+      key.classList.add('e-key');
+      const currentType = effectValueType(effect.value);
+      const valueType = opts([
+        { value: 'int', label: '数字' }, { value: 'bool', label: '布尔' }, { value: 'string', label: '字符串' },
+      ], currentType === 'unknown' ? 'string' : currentType);
+      valueType.className = 'e-type';
+      const value = el('input', { class: 'e-val', type: 'text', value: effectValueDisplay(effect.value, currentType), placeholder: '值' });
+      const condition = el('input', { class: 'e-condition-input', type: 'text', value: effect.condition || '', placeholder: '执行条件（可留空）' });
+      const conditionMsg = el('div', { class: 'token-mismatch' });
+      const conditionTools = makeConditionTools(condition);
+      conditionTools.classList.add('effect-condition');
+      const syncCondition = () => {
+        const error = conditionSyntaxError(condition.value);
+        conditionMsg.textContent = error ? `条件语法错误：${error}` : '';
+        if (condition.value.trim()) effect.condition = condition.value;
+        else delete effect.condition;
+      };
+      condition.addEventListener('input', () => { syncCondition(); markItemsDirty(); });
+      syncCondition();
+      const syncValue = () => {
+        const noValue = op.value === 'toggle' || op.value === 'get';
+        row.classList.toggle('is-get', op.value === 'get');
+        value.hidden = noValue;
+        valueType.hidden = noValue;
+        value.disabled = noValue;
+        valueType.disabled = noValue;
+      };
+      op.addEventListener('change', () => {
+        effect.op = op.value;
+        if (effect.op === 'toggle' || effect.op === 'get') delete effect.value;
+        else if (effect.value === undefined) effect.value = effect.op === 'set' ? true : 0;
+        markItemsDirty();
+        renderItemsView();
+      });
+      key.addEventListener(effect.op === 'get' ? 'change' : 'input', () => { effect.key = key.value.trim(); markItemsDirty(); });
+      valueType.addEventListener('change', () => {
+        effect.value = parseEffectValue(value.value, valueType.value);
+        value.value = effectValueDisplay(effect.value, valueType.value);
+        markItemsDirty();
+      });
+      value.addEventListener('input', () => { effect.value = parseEffectValue(value.value, valueType.value); markItemsDirty(); });
+      const remove = el('button', { class: 'mini-btn e-del', type: 'button', title: '删除效果' }, '✕');
+      remove.addEventListener('click', () => { selected.effects.splice(effectIndex, 1); markItemsDirty(); renderItemsView(); });
+      row.append(op, key, value, valueType, remove);
+      syncValue();
+      effectsPanel.append(row, conditionTools, conditionMsg);
+    });
+    main.append(effectsPanel);
+  }
 }
 
 function addItem() {
@@ -2695,7 +2964,7 @@ function renderInspector() {
           markDirty(); scheduleTreeRender(); scheduleValidate();
         });
         syncCond();
-        const condTools = el('div', { class: 'condition-tools' }, condInput, makeItemConditionPicker(condInput));
+        const condTools = makeConditionTools(condInput);
         condField.append(condTools, condMsg);
         bodyWrap.append(condField);
         appendTextArrayEditor(bodyWrap, {
@@ -2817,7 +3086,7 @@ function renderInspector() {
         markDirty(); scheduleTreeRender(); scheduleValidate();
       });
       syncCond();
-      row.append(el('div', { class: 'condition-tools' }, condInput, makeItemConditionPicker(condInput)), condMsg);
+      row.append(makeConditionTools(condInput), condMsg);
       choicesSec._content.append(row);
     });
   }
@@ -2892,7 +3161,8 @@ function renderInspector() {
         placeholder: '执行条件（留空 = 总是）；输入 has_item( 可选前置道具',
       });
       const condMsg = el('div', { class: 'token-mismatch' });
-      const condWrap = el('div', { class: 'condition-tools effect-condition' }, condInput, makeItemConditionPicker(condInput));
+      const condWrap = makeConditionTools(condInput);
+      condWrap.classList.add('effect-condition');
       const syncCond = () => {
         const err = conditionSyntaxError(condInput.value);
         condMsg.textContent = err ? `条件语法错误：${err}` : '';

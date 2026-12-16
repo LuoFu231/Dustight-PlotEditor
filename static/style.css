@@ -1362,10 +1362,23 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .effect-row .vs-select.e-type { padding: 0; }
 .effect-row .e-del { padding: 0 4px; height: var(--vs-h-sm); }
 .effect-row.is-get { grid-template-columns: 62px minmax(0, 1fr) 22px; }
-.effect-condition { display: flex; align-items: center; min-width: 0; padding: 3px 2px 6px; border-bottom: 1px solid var(--vs-border); }
-.effect-condition input { flex: 1; min-width: 0; font-family: var(--vs-mono); font-size: 11px; }
-.condition-tools { display: flex; align-items: center; min-width: 0; }
-.condition-tools input { flex: 1; min-width: 0; }
+.effect-condition { display: flex; flex-direction: column; align-items: stretch; min-width: 0; padding: 3px 2px 6px; border-bottom: 1px solid var(--vs-border); }
+.condition-tools { display: flex; flex-direction: column; align-items: stretch; gap: 5px; min-width: 0; }
+.condition-line { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.condition-line > input { flex: 1; min-width: 0; }
+.condition-builder-toggle { flex: 0 0 auto; white-space: nowrap; }
+.condition-builder { display: flex; flex-direction: column; gap: 7px; padding: 8px; border-left: 2px solid var(--vs-accent); background: var(--vs-bg-panel); }
+.condition-builder[hidden] { display: none; }
+.condition-builder-warning { color: var(--vs-warning); font-size: 11px; line-height: 1.5; }
+.condition-builder-actions, .condition-builder-footer { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.condition-builder-empty { color: var(--vs-text-3); font-size: 11px; }
+.condition-rule { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap; }
+.condition-rule > select { width: auto; min-width: 70px; max-width: 130px; flex: 0 0 auto; }
+.condition-rule > .condition-rule-source { flex: 1 1 120px; min-width: 70px; }
+.condition-rule > .condition-rule-value { flex: 1 1 90px; min-width: 60px; }
+.condition-rule-first { width: 35px; flex: 0 0 35px; color: var(--vs-text-3); font-size: 11px; }
+.condition-builder-preview { min-width: 0; overflow-wrap: anywhere; color: var(--vs-accent-hover); font: 11px var(--vs-mono); }
+.condition-builder-error { color: var(--vs-error); font-size: 11px; }
 .effect-type-hint { font-size: 10px; color: var(--vs-text-3); }
 
 .random-row {
