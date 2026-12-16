@@ -3824,7 +3824,24 @@ function serializeRichEditor(editor) {
   return editor ? serializeRichFragment(editor) : '';
 }
 
+let activeInlineDirective = null;
+
+function abandonActiveInlineDirective() {
+  if (!activeInlineDirective) return;
+  const current = activeInlineDirective;
+  activeInlineDirective = null;
+  if (typeof current.cleanup === 'function') current.cleanup();
+}
+
+function finishActiveInlineDirective() {
+  if (!activeInlineDirective) return;
+  const current = activeInlineDirective;
+  if (typeof current.finish === 'function') current.finish();
+  else abandonActiveInlineDirective();
+}
+
 function renderRichEditor(editor, raw) {
+  if (activeInlineDirective && activeInlineDirective.editor === editor) abandonActiveInlineDirective();
   const text = String(raw ?? '');
   editor.textContent = '';
   for (const segment of parseDirectiveSegments(text)) {
@@ -3963,6 +3980,7 @@ function createRichTextarea(textarea, opts = {}) {
   let chipActivator = null;
   let composing = false;
   let convertTimer = 0;
+  let suppressRender = 0;
   const rememberSelection = () => {
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return null;
@@ -4125,6 +4143,10 @@ function createRichTextarea(textarea, opts = {}) {
   textarea.addEventListener('input', () => {
     const raw = textarea.value;
     editor.classList.toggle('is-empty', !raw);
+    if (suppressRender > 0) {
+      suppressRender -= 1;
+      return;
+    }
     if (serializeRichEditor(editor) === raw) return;
     renderRichEditor(editor, raw);
   });
@@ -4136,6 +4158,17 @@ function createRichTextarea(textarea, opts = {}) {
       setRichSelectionByRawOffsets(editor, start, end);
     },
     insertText: (text) => insertContent(text),
+    setRawPreservingEditor: (raw) => {
+      textarea.value = raw;
+      editor.classList.toggle('is-empty', !raw);
+      suppressRender += 1;
+      try {
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      } catch (e) {
+        suppressRender = Math.max(0, suppressRender - 1);
+        throw e;
+      }
+    },
     refresh,
     focus: () => {
       editor.focus({ preventScroll: true });
@@ -4150,23 +4183,8 @@ function focusRawEditor(area) {
   else if (area) area.focus();
 }
 
-let activeDirectivePopover = null;
-
-function closeDirectivePopover() {
-  if (!activeDirectivePopover) return;
-  const current = activeDirectivePopover;
-  activeDirectivePopover = null;
-  if (typeof current.cleanup === 'function') current.cleanup();
-  current.el.remove();
-}
-
 function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   const bar = el('div', { class: 'directive-bar' });
-  const visualPanel = el('div', {
-    class: 'directive-popover',
-    role: 'dialog',
-    hidden: true,
-  });
   const commandOptions = [
     { value: 'stc', label: '逐字速度' }, { value: 'sts', label: '句间停顿' },
     { value: 'fcl', label: '文字颜色' }, { value: 'bcl', label: '背景颜色' },
@@ -4218,109 +4236,163 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     bar.append(pbtn);
   }
   const tools = el('div', { class: 'directive-tools' }, bar);
-  let activeDirectiveIndex = -1;
-  let pendingFocusIndex = -1;
-  let activeAnchor = null;
-  const onDocumentMouseDown = (e) => {
-    if (!activeDirectivePopover || activeDirectivePopover.owner !== rawArea) return;
-    if (visualPanel.contains(e.target)) return;
-    if (e.target && e.target.closest && e.target.closest('.dir-chip')) return;
-    closeVisualPanel();
-  };
-  const onDocumentKeyDown = (e) => {
-    if (e.key === 'Escape' && activeDirectivePopover && activeDirectivePopover.owner === rawArea) {
-      e.preventDefault();
-      e.stopPropagation();
-      closeVisualPanel();
+  const arg = (parts, index, fallback = '') => parts[index] ?? fallback;
+  const numeric = (value, { min = 0, max = 100000, step = 1 } = {}) =>
+    el('input', { class: 'directive-value', type: 'number', min: String(min), max: String(max), step: String(step), value, title: '数值' });
+  const replaceAt = (directiveIndex, args, session) => {
+    const current = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+    const match = current[directiveIndex];
+    if (!match) return;
+    const replacement = `${match[1]}(${args})`;
+    if (session) {
+      session.currentRaw = replacement;
+      session.inline.dataset.directiveRaw = replacement;
+      if (session.codeEl) session.codeEl.textContent = replacement;
+      session.inline.title = `就地编辑 ${replacement}（Enter / Esc 完成）`;
     }
-  };
-  const onViewportChange = () => {
-    if (activeDirectivePopover && activeDirectivePopover.owner === rawArea) closeVisualPanel();
-  };
-  const closeVisualPanel = () => {
-    if (activeDirectivePopover && activeDirectivePopover.owner === rawArea) {
-      closeDirectivePopover();
-      return;
-    }
-    visualPanel.hidden = true;
-    activeDirectiveIndex = -1;
-    pendingFocusIndex = -1;
-    activeAnchor = null;
-  };
-  const renderVisualDirectives = () => {
-    if (visualPanel.hidden) return;
-    const activeInPanel = document.activeElement && visualPanel.contains(document.activeElement) ? document.activeElement : null;
-    const activeCardEl = activeInPanel ? activeInPanel.closest('.directive-card') : null;
-    const hadPendingFocus = pendingFocusIndex >= 0;
-    let focusCardIndex = -1;
-    let focusKey = '';
-    let focusSelStart = null;
-    let focusSelEnd = null;
-    if (activeInPanel && activeCardEl) {
-      focusCardIndex = Array.from(visualPanel.querySelectorAll('.directive-card')).indexOf(activeCardEl);
-      focusKey = activeInPanel.dataset.dirFocus || '';
-      if (typeof activeInPanel.selectionStart === 'number') {
-        focusSelStart = activeInPanel.selectionStart;
-        focusSelEnd = activeInPanel.selectionEnd;
-      }
-    }
-    visualPanel.textContent = '';
-    const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
-    const replaceAt = (directiveIndex, args) => {
-      const current = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
-      const match = current[directiveIndex];
-      if (!match) return;
-      const replacement = `${match[1]}(${args})`;
-      const start = match.index;
-      const end = start + match[0].length;
-      const beforeCaret = rawArea.selectionStart ?? rawArea.value.length;
-      rawArea.value = rawArea.value.slice(0, start) + replacement + rawArea.value.slice(end);
-      const delta = replacement.length - match[0].length;
-      if (beforeCaret > end) rawArea.setSelectionRange(beforeCaret + delta, beforeCaret + delta);
-      else rawArea.setSelectionRange(beforeCaret, beforeCaret);
+    if (replacement === match[0]) return;
+    const start = match.index;
+    const end = start + match[0].length;
+    const beforeCaret = rawArea.selectionStart ?? rawArea.value.length;
+    const nextRaw = rawArea.value.slice(0, start) + replacement + rawArea.value.slice(end);
+    rawArea.value = nextRaw;
+    const delta = replacement.length - match[0].length;
+    if (beforeCaret > end) rawArea.setSelectionRange(beforeCaret + delta, beforeCaret + delta);
+    else rawArea.setSelectionRange(beforeCaret, beforeCaret);
+    if (rawArea._richEditor && rawArea._richEditor.setRawPreservingEditor && activeInlineDirective === session) {
+      rawArea._richEditor.setRawPreservingEditor(nextRaw);
+    } else {
       rawArea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  };
+  const createChipFromRaw = (raw) => {
+    const open = raw.indexOf('(');
+    const close = raw.lastIndexOf(')');
+    return createDirectiveChipNode({
+      raw,
+      prefix: raw.charAt(0),
+      args: open >= 0 && close > open ? raw.slice(open + 1, close) : '',
+    });
+  };
+  const openInlineDirective = (index, chip) => {
+    const editor = rawArea._richEditor && rawArea._richEditor.editor;
+    if (!chip || !chip.isConnected || !editor || !editor.contains(chip)) return;
+    finishActiveInlineDirective();
+    if (!chip.isConnected) return;
+    const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+    const match = matches[index];
+    if (!match) return;
+    const parts = match[2].split(',').map(value => value.trim());
+    const name = parts[0];
+    const labels = {
+      stc: '逐字速度', sts: '句间停顿', fcl: '文字颜色', bcl: '背景颜色', stl: '文字对齐',
+      cls: '清屏', fbk: '时间回溯', sgm: '小游戏', doc: '文档显示', get: '获得道具', msc: '切换音乐',
     };
-    const arg = (parts, index, fallback = '') => parts[index] ?? fallback;
-    const numeric = (value, { min = 0, max = 100000, step = 1 } = {}) =>
-      el('input', { class: 'directive-value', type: 'number', min: String(min), max: String(max), step: String(step), value, title: '数值' });
-    const addDirective = (match, index) => {
+    const model = directiveChipModel(match[0], match[1], match[2]);
+    const inline = el('span', {
+      class: 'dir-inline-editor',
+      contenteditable: 'false',
+      title: `就地编辑 ${match[0]}（Enter / Esc 完成）`,
+      dataset: { directiveRaw: match[0] },
+    });
+    const head = el('span', { class: 'dir-inline-head' });
+    if (model.swatch) head.append(el('span', { class: 'dir-chip-swatch', style: { background: model.swatch } }));
+    if (model.icon) head.append(el('span', { class: 'dir-chip-icon' }, model.icon));
+    head.append(el('strong', { class: 'dir-inline-name' }, labels[name] || '未知指令'));
+    const codeEl = el('code', { class: 'dir-inline-code' }, match[0]);
+    head.append(codeEl);
+    const controls = el('span', { class: 'directive-card-controls dir-inline-controls' });
+    const done = el('button', { class: 'mini-btn dir-inline-done', type: 'button', title: '完成编辑' }, '✓');
+    const remove = el('button', { class: 'mini-btn directive-remove', type: 'button', title: '删除该指令' }, '✕');
+    const session = {
+      rawArea,
+      editor,
+      inline,
+      index,
+      currentRaw: match[0],
+      codeEl,
+      flushes: [],
+      cleanup: null,
+      finish: null,
+    };
+    function onDocMouseDown(e) {
+      const target = e.target;
+      if (!target || !target.closest) return;
+      if (inline.contains(target)) return;
+      if (target.closest('.vs-select-menu, .vs-dropdown')) return;
+      if (target.closest('.dir-chip')) return;
+      finishInline(false);
+    }
+    const finishInline = (focusChip) => {
+      if (activeInlineDirective !== session) return;
+      for (const flush of session.flushes) {
+        try { flush(); } catch (e) { /* ignore */ }
+      }
+      const finalRaw = inline.dataset.directiveRaw || session.currentRaw;
+      activeInlineDirective = null;
+      if (typeof session.cleanup === 'function') session.cleanup();
+      if (inline.isConnected) {
+        const chipNode = createChipFromRaw(finalRaw);
+        inline.replaceWith(chipNode);
+        if (focusChip) {
+          try { chipNode.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+        }
+      }
+    };
+    session.finish = () => finishInline(false);
+    session.cleanup = () => {
+      document.removeEventListener('mousedown', onDocMouseDown, true);
+      try { if (typeof vsClosePopup === 'function') vsClosePopup(); } catch (e) { /* ignore */ }
+    };
+    const commit = (nextParts) => replaceAt(index, nextParts.join(','), session);
+    const addDirective = (match) => {
       const parts = match[2].split(',').map(value => value.trim());
       const name = parts[0];
-      const card = el('div', { class: 'directive-card' + (index === activeDirectiveIndex ? ' is-active' : '') });
-      const labels = {
-        stc: '逐字速度', sts: '句间停顿', fcl: '文字颜色', bcl: '背景颜色', stl: '文字对齐',
-        cls: '清屏', fbk: '时间回溯', sgm: '小游戏', doc: '文档显示', get: '获得道具', msc: '切换音乐',
-      };
-      card.append(el('div', { class: 'directive-card-title' },
-        el('strong', null, labels[name] || '未知指令'),
-        el('code', null, match[0])));
-      const controls = el('div', { class: 'directive-card-controls' });
-      const commit = (nextParts) => replaceAt(index, nextParts.join(','));
       if (name === 'stc' || name === 'sts') {
         const value = numeric(arg(parts, 1, name === 'stc' ? '31' : '186'));
         value.dataset.dirFocus = 'value';
         controls.append(value, el('span', { class: 'muted small' }, '毫秒', name === 'stc' ? ' / 每个字' : ' / 句'));
-        value.addEventListener('change', () => commit([name, String(Math.max(0, Number(value.value) || 0))]));
+        const commitValue = () => {
+          const text = value.value.trim();
+          if (text === '' || !Number.isFinite(Number(text))) return;
+          commit([name, String(Math.max(0, Math.round(Number(text))))]);
+        };
+        value.addEventListener('input', commitValue);
+        value.addEventListener('change', commitValue);
+        session.flushes.push(commitValue);
       } else if (name === 'fcl' || name === 'bcl') {
+        const nowHex = () => '#' + channel.map(entry => Math.max(0, Math.min(255, Math.round(Number(entry.value) || 0))).toString(16).padStart(2, '0')).join('');
+        const syncColor = () => {
+          if (color) color.value = nowHex();
+        };
         const channel = [1, 2, 3].map((partIndex, channelIndex) => {
           const fallback = name === 'bcl' ? '8' : '255';
           const control = numeric(arg(parts, partIndex, fallback), { min: 0, max: 255 });
           control.dataset.dirFocus = `channel-${channelIndex}`;
-          control.addEventListener('change', () => {
-            const rgb = channel.map((entry, i) => i === channelIndex ? String(Math.max(0, Math.min(255, Number(control.value) || 0))) : entry.value);
+          const syncChannel = () => {
+            const text = control.value.trim();
+            if (text === '' || !Number.isFinite(Number(text))) return;
+            const rgb = channel.map((entry, i) => String(Math.max(0, Math.min(255, Math.round(Number(i === channelIndex ? text : entry.value) || 0)))));
+            syncColor();
             commit([name, ...rgb]);
-          });
+          };
+          control.addEventListener('input', syncChannel);
+          control.addEventListener('change', syncChannel);
+          session.flushes.push(syncChannel);
           return control;
         });
-        const color = el('input', { class: 'directive-color', type: 'color', value: `#${channel.map(value => Math.round(Number(value.value) || 0).toString(16).padStart(2, '0')).join('')}` });
+        const color = el('input', { class: 'directive-color', type: 'color', value: nowHex() });
         color.dataset.dirFocus = 'color';
         color.title = '点选颜色';
-        color.addEventListener('change', () => {
+        const applyColor = () => {
           const hex = color.value;
+          if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
           const rgb = [1, 3, 5].map(offset => String(parseInt(hex.slice(offset, offset + 2), 16)));
           channel.forEach((value, i) => { value.value = rgb[i]; });
           commit([name, ...rgb]);
-        });
+        };
+        color.addEventListener('input', applyColor);
+        color.addEventListener('change', applyColor);
         controls.append(color, ...channel, el('span', { class: 'muted small' }, 'RGB（0–255）'));
       } else if (name === 'stl') {
         const align = opts([
@@ -4380,103 +4452,47 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       } else {
         controls.append(el('span', { class: 'muted small' }, '暂不支持可视化编辑；此指令已保留在正文中。'));
       }
-      const remove = el('button', { class: 'mini-btn directive-remove', type: 'button', title: '删除该指令' }, '✕');
-      remove.addEventListener('click', () => {
-        const current = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
-        const target = current[index];
-        if (!target) return;
-        closeVisualPanel();
-        rawArea.value = rawArea.value.slice(0, target.index) + rawArea.value.slice(target.index + target[0].length);
-        rawArea.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      card.append(controls, remove);
-      visualPanel.append(card);
-      if (index === pendingFocusIndex) {
-        pendingFocusIndex = -1;
-        const focusTarget = controls.querySelector('input, select, button');
-        if (focusTarget) {
-          requestAnimationFrame(() => {
-            try { focusTarget.focus({ preventScroll: true }); } catch (e) { focusTarget.focus(); }
-          });
-        }
-      }
-    };
-    if (activeDirectiveIndex < 0 || !matches[activeDirectiveIndex]) {
-      closeVisualPanel();
-      return;
-    }
-    addDirective(matches[activeDirectiveIndex], activeDirectiveIndex);
-    if (!hadPendingFocus && focusCardIndex >= 0) {
-      const cards = visualPanel.querySelectorAll('.directive-card');
-      const targetCard = cards[focusCardIndex];
-      if (targetCard) {
-        let nextFocus = focusKey ? targetCard.querySelector(`[data-dir-focus="${focusKey}"]`) : null;
-        if (!nextFocus) nextFocus = targetCard.querySelector('.directive-card-controls input, .directive-card-controls select, .directive-card-controls button');
-        if (nextFocus) {
-          try {
-            nextFocus.focus({ preventScroll: true });
-            if (focusSelStart !== null && typeof nextFocus.setSelectionRange === 'function') {
-              nextFocus.setSelectionRange(focusSelStart, focusSelEnd ?? focusSelStart);
+          };
+          addDirective(match);
+          inline.append(head, controls, done, remove);
+          inline.addEventListener('keydown', (e) => {
+            e.stopPropagation();
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              finishInline(true);
+            } else if (e.key === 'Enter' && !e.isComposing && e.target && e.target.tagName === 'INPUT') {
+              e.preventDefault();
+              finishInline(true);
             }
-          } catch (e) { try { nextFocus.focus(); } catch (err) { /* ignore */ } }
+          });
+          for (const evt of ['paste', 'copy', 'cut', 'beforeinput', 'input']) {
+            inline.addEventListener(evt, (e) => e.stopPropagation());
+          }
+          done.addEventListener('click', () => finishInline(true));
+          remove.addEventListener('click', () => {
+            const currentMatches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+            const targetMatch = currentMatches[index];
+            if (activeInlineDirective === session) activeInlineDirective = null;
+            if (typeof session.cleanup === 'function') session.cleanup();
+            if (inline.isConnected) inline.remove();
+            if (!targetMatch) return;
+            rawArea.value = rawArea.value.slice(0, targetMatch.index) + rawArea.value.slice(targetMatch.index + targetMatch[0].length);
+            rawArea.dispatchEvent(new Event('input', { bubbles: true }));
+          });
+          chip.replaceWith(inline);
+          activeInlineDirective = session;
+          document.addEventListener('mousedown', onDocMouseDown, true);
+          const focusTarget = controls.querySelector('.vs-select-trigger, input, select, button') || done;
+          requestAnimationFrame(() => {
+            if (!inline.isConnected) return;
+            try { focusTarget.focus({ preventScroll: true }); } catch (e) { try { focusTarget.focus(); } catch (err) { /* ignore */ } }
+          });
+        };
+        if (rawArea._richEditor) {
+          rawArea._richEditor.setChipActivator((index, raw, chip) => openInlineDirective(index, chip));
         }
+        return tools;
       }
-    }
-  };
-  const positionVisualPanel = () => {
-    if (!activeDirectivePopover || activeDirectivePopover.owner !== rawArea) return;
-    const anchor = activeAnchor && activeAnchor.isConnected ? activeAnchor : null;
-    const rect = anchor ? anchor.getBoundingClientRect() : rawArea.getBoundingClientRect();
-    const panelRect = visualPanel.getBoundingClientRect();
-    const pad = 8;
-    let left = rect.left;
-    let top = rect.bottom + 6;
-    if (left + panelRect.width > window.innerWidth - pad) left = window.innerWidth - panelRect.width - pad;
-    if (left < pad) left = pad;
-    if (top + panelRect.height > window.innerHeight - pad) top = Math.max(pad, rect.top - panelRect.height - 6);
-    visualPanel.style.left = `${Math.round(left)}px`;
-    visualPanel.style.top = `${Math.round(top)}px`;
-  };
-  const openVisualPanel = (index, anchor) => {
-    if (!Number.isInteger(index) || index < 0) return;
-    const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
-    if (!matches[index]) return;
-    closeDirectivePopover();
-    activeAnchor = anchor || null;
-    activeDirectiveIndex = index;
-    pendingFocusIndex = index;
-    visualPanel.hidden = false;
-    visualPanel.style.left = '0px';
-    visualPanel.style.top = '0px';
-    document.body.append(visualPanel);
-    activeDirectivePopover = {
-      el: visualPanel,
-      owner: rawArea,
-      cleanup: () => {
-        document.removeEventListener('mousedown', onDocumentMouseDown, true);
-        document.removeEventListener('keydown', onDocumentKeyDown, true);
-        window.removeEventListener('scroll', onViewportChange, true);
-        window.removeEventListener('resize', onViewportChange);
-        visualPanel.hidden = true;
-        visualPanel.remove();
-        activeDirectiveIndex = -1;
-        pendingFocusIndex = -1;
-        activeAnchor = null;
-      },
-    };
-    document.addEventListener('mousedown', onDocumentMouseDown, true);
-    document.addEventListener('keydown', onDocumentKeyDown, true);
-    window.addEventListener('scroll', onViewportChange, true);
-    window.addEventListener('resize', onViewportChange);
-    renderVisualDirectives();
-    positionVisualPanel();
-  };
-  rawArea.addEventListener('input', renderVisualDirectives);
-  if (rawArea._richEditor) {
-    rawArea._richEditor.setChipActivator((index, raw, chip) => openVisualPanel(index, chip));
-  }
-  return tools;
-}
 
 function insertAtCursor(area, text) {
   const rich = area._richEditor;
@@ -5962,7 +5978,7 @@ function openHelpModal() {
       ['#(doc,…)', '弹出文档'],
       ['#(get,id)', '获得道具'],
       ['#(msc,N)', '切换背景音乐（0 = 停止）'],
-      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可编辑参数，手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除'],
+      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地编辑参数（✓ / Enter / Esc / 点击别处完成），手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除'],
       ['parameter', '单独的 parameter 块会被替换成节点 parameter 变量值'],
     ]),
     card('整段输入 / 自动分行', [
