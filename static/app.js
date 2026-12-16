@@ -679,8 +679,8 @@ function conditionSyntaxErrorAfterBalance(s, depth) {
         if (inner) return inner;
         continue;
       }
-      if (/^!?has_item\s*\(\s*"[A-Za-z0-9_-]+"\s*\)$/.test(t)) continue;
-      if (t.includes('has_item')) return '道具条件格式应为 has_item("道具编号") 或 !has_item("道具编号")';
+      if (/^!?has_item\s*\(\s*(?:"[A-Za-z0-9_-]+"|[A-Za-z0-9_-]+)\s*\)$/.test(t)) continue;
+      if (t.includes('has_item')) return '道具条件格式应为 has_item(编号) 或 !has_item(编号)';
       const m = t.match(/^(\S+)\s+(\S+)\s*(.*)$/);
       if (!m) {
         if (!t.trim()) return '缺少变量名';
@@ -699,7 +699,7 @@ function conditionSyntaxErrorAfterBalance(s, depth) {
 }
 
 function conditionItemIds(expr) {
-  return [...String(expr || '').matchAll(/!?has_item\s*\(\s*"([A-Za-z0-9_-]+)"\s*\)/g)].map(m => m[1]);
+  return [...String(expr || '').matchAll(/!?has_item\s*\(\s*(?:"([A-Za-z0-9_-]+)"|([A-Za-z0-9_-]+))\s*\)/g)].map(m => m[1] || m[2]);
 }
 
 function itemList() {
@@ -710,25 +710,20 @@ function hasItemDefinition(id) {
   return itemList().some(item => item && item.id === id);
 }
 
+let conditionSuggestionId = 0;
 function makeItemConditionPicker(input) {
-  const picker = el('select', { title: '插入拥有 / 未拥有道具条件' });
-  picker.append(el('option', { value: '' }, '＋ 道具条件…'));
+  const listId = `conditionItemList${++conditionSuggestionId}`;
+  input.setAttribute('list', listId);
+  input.title = '输入 has_item( 可从当前道具编号建议中选择；条件可与变量条件用 && / || 组合。';
+  const picker = el('datalist', { id: listId });
   for (const item of itemList()) {
     if (!item || typeof item.id !== 'string') continue;
     const label = `${item.name || item.id} [${item.id}]`;
     picker.append(
-      el('option', { value: `has_item("${item.id}")` }, `拥有：${label}`),
-      el('option', { value: `!has_item("${item.id}")` }, `未拥有：${label}`),
+      el('option', { value: `has_item(${item.id})`, label: `拥有：${label}` }),
+      el('option', { value: `!has_item(${item.id})`, label: `未拥有：${label}` }),
     );
   }
-  picker.addEventListener('change', () => {
-    if (!picker.value) return;
-    const condition = picker.value;
-    const before = input.value.trim();
-    input.value = before ? `${before} && ${condition}` : condition;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    picker.value = '';
-  });
   return picker;
 }
 
@@ -2687,7 +2682,7 @@ function renderInspector() {
         const bodyWrap = el('div');
         const condField = el('div', { class: 'field' });
         condField.append(el('label', null, '可用条件（condition，留空 = 总是可用）'));
-        const condInput = el('input', { class: 'r-cond', type: 'text', value: rt.condition || '', placeholder: '例如 times >= 4 或 has_item("1")' });
+        const condInput = el('input', { class: 'r-cond', type: 'text', value: rt.condition || '', placeholder: '例如 times >= 4；输入 has_item( 可选道具' });
         const condMsg = el('div', { class: 'token-mismatch' });
         const syncCond = () => {
           const err = conditionSyntaxError(condInput.value);
@@ -2807,7 +2802,7 @@ function renderInspector() {
         class: 'choice-cond inline-input',
         type: 'text',
         value: c.condition || '',
-        placeholder: quick ? '显示条件（可留空），例如 times >= 2 或 has_item("1")' : '显示条件（可留空），如 times >= 2 && has_item("1")',
+        placeholder: quick ? '显示条件（可留空）；输入 has_item( 可选道具' : '显示条件（可留空），如 times >= 2 && has_item(道具编号)',
         title: quick ? '只有条件成立时这个选项才会出现；留空表示始终显示' : '',
       });
       const condMsg = el('div', { class: 'token-mismatch' });
@@ -2894,10 +2889,10 @@ function renderInspector() {
         class: 'e-condition-input',
         type: 'text',
         value: eff.condition || '',
-        placeholder: '执行条件（留空 = 总是），如 has_item("1")',
+        placeholder: '执行条件（留空 = 总是）；输入 has_item( 可选前置道具',
       });
       const condMsg = el('div', { class: 'token-mismatch' });
-      const condWrap = el('div', { class: 'effect-condition' }, condInput, makeItemConditionPicker(condInput));
+      const condWrap = el('div', { class: 'condition-tools effect-condition' }, condInput, makeItemConditionPicker(condInput));
       const syncCond = () => {
         const err = conditionSyntaxError(condInput.value);
         condMsg.textContent = err ? `条件语法错误：${err}` : '';
@@ -5201,6 +5196,7 @@ const DOCK_PANELS = {
   tree: { title: '剧情树', def: 'center', tab: true },
   tokens: { title: '分词与拼音', def: 'center', tab: true },
   items: { title: '道具管理', def: 'center', tab: true },
+  music: { title: '音乐曲库', def: 'center', tab: true },
   variables: { title: '变量管理', def: 'center', tab: true },
   issues: { title: '问题与校验', def: 'center', tab: true },
   inspector: { title: '检查器', def: 'right', tab: true },
@@ -6870,9 +6866,13 @@ function vsOpenComboMenu(input, filterByValue) {
   const list = listId ? document.getElementById(listId) : null;
   if (!list) return;
   const all = [];
+  const labels = new Map();
   for (const opt of Array.from(list.querySelectorAll('option'))) {
     const v = opt.value ?? opt.textContent ?? '';
-    if (v && !all.includes(v)) all.push(v);
+    if (v && !all.includes(v)) {
+      all.push(v);
+      labels.set(v, opt.label || opt.textContent || v);
+    }
   }
   const q = filterByValue ? String(input.value || '').trim().toLowerCase() : '';
   let values = all;
@@ -6918,7 +6918,7 @@ function vsOpenComboMenu(input, filterByValue) {
   for (const value of values) {
     const idx = items.length;
     const item = vsBuildMenuItem({
-      label: value,
+      label: labels.get(value) || value,
       selected: value === input.value,
       mono,
       onHover: () => setActive(idx, false),

@@ -1362,11 +1362,10 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .effect-row .vs-select.e-type { padding: 0; }
 .effect-row .e-del { padding: 0 4px; height: var(--vs-h-sm); }
 .effect-row.is-get { grid-template-columns: 62px minmax(0, 1fr) 22px; }
-.effect-condition { display: flex; gap: 5px; align-items: center; padding: 3px 2px 6px; border-bottom: 1px solid var(--vs-border); }
+.effect-condition { display: flex; align-items: center; min-width: 0; padding: 3px 2px 6px; border-bottom: 1px solid var(--vs-border); }
 .effect-condition input { flex: 1; min-width: 0; font-family: var(--vs-mono); font-size: 11px; }
-.condition-tools { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.condition-tools { display: flex; align-items: center; min-width: 0; }
 .condition-tools input { flex: 1; min-width: 0; }
-.condition-tools select { width: auto; max-width: 180px; flex: 0 0 auto; font-size: 11px; }
 .effect-type-hint { font-size: 10px; color: var(--vs-text-3); }
 
 .random-row {
