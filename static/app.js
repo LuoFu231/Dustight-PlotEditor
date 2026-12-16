@@ -2915,8 +2915,9 @@ function directiveSpans(text) {
 }
 
 function splitLongLine(line, maxLen) {
-  const text = String(line || '').trim();
+  const text = String(line || '');
   if (!maxLen || maxLen < 4 || text.length <= maxLen) return text ? [text] : [];
+  if (!text.trim()) return [text];
   const out = [];
   let rest = text;
   const breaks = new Set(['，', ',', '、', '；', ';', '：', ':', ' ', '　']);
@@ -2933,9 +2934,9 @@ function splitLongLine(line, maxLen) {
       const nextSpan = spans.find(([a, b]) => a < cut && cut < b);
       if (nextSpan) cut = nextSpan[1];
     }
-    const head = rest.slice(0, cut).trim();
+    const head = rest.slice(0, cut);
     if (head) out.push(head);
-    rest = rest.slice(cut).trim();
+    rest = rest.slice(cut);
   }
   if (rest) out.push(rest);
   return out;
@@ -2943,17 +2944,15 @@ function splitLongLine(line, maxLen) {
 
 function splitPassageToLines(text, mode = 'sentence', maxLen = 0) {
   const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
-  const rawLines = normalized.split('\n').map(s => s.trim());
   const whole = mode === 'whole';
   let lines = [];
   if (whole) {
-    // 按换行分段：保留段落之间的空行（只丢弃首尾多余空行）
-    let start = 0, end = rawLines.length;
-    while (start < end && !rawLines[start]) start++;
-    while (end > start && !rawLines[end - 1]) end--;
-    lines = rawLines.slice(start, end);
+    // 按换行分段：完整保留每一行，包括首尾空行、空白行与所有空白字符
+    if (!normalized) return [];
+    lines = normalized.split('\n');
   } else {
-    for (const line of rawLines) if (line) lines.push(...splitSentences(line));
+    const rawLines = normalized.split('\n').map(s => s.trim()).filter(Boolean);
+    for (const line of rawLines) lines.push(...splitSentences(line));
   }
   const limit = Number(maxLen) >= 4 ? Number(maxLen) : 0;
   if (limit) lines = lines.flatMap(l => (l ? splitLongLine(l, limit) : ['']));
@@ -2972,7 +2971,7 @@ async function linesToPairs(lines, tokenize = true) {
   const pairsByIndex = new Array(lines.length);
   const normal = [];
   lines.forEach((line, idx) => {
-    if (!String(line || '').trim()) {
+    if (line === '') {
       pairsByIndex[idx] = ['', ''];
     } else if (isDirectiveOnlyLine(line)) {
       pairsByIndex[idx] = [`${line.trim()} '`, ''];
@@ -3088,12 +3087,13 @@ function openBulkTextModal(opts) {
     const shown = lines.slice(0, 300);
     shown.forEach((line, i) => {
       const textWrap = el('span', { class: 'bl-text' });
-      if (line) appendPreviewText(textWrap, line);
-      else textWrap.append(el('span', { class: 'muted small' }, '（空行）'));
+      if (line === '') textWrap.append(el('span', { class: 'muted small' }, '（空行）'));
+      else if (!line.trim()) textWrap.append(el('span', { class: 'muted small' }, `（空白 ${line.length} 字符）`));
+      else appendPreviewText(textWrap, line);
       preview.append(el('div', { class: 'bulk-line' },
         el('span', { class: 'bl-no' }, String(i + 1)),
         textWrap,
-        el('span', { class: 'bl-len' }, line ? `${line.length} 字` : '空行'),
+        el('span', { class: 'bl-len' }, line === '' ? '空行' : `${line.length} 字`),
       ));
     });
     if (lines.length > shown.length) {
@@ -3183,10 +3183,10 @@ function buildWholeTextView(container, opts) {
   const draftKey = `${nodeId}:${rowKeyBase}`;
   const wrap = el('div', { class: 'whole-editor' });
   if (quick) {
-    wrap.append(el('div', { class: 'whole-hint' }, '直接输入或粘贴整段剧情，选择下方分段规则，点击「保存正文」时会按规则分段并生成拼音（按换行分段时保留空行）。'));
+    wrap.append(el('div', { class: 'whole-hint' }, '直接输入或粘贴整段剧情，选择下方分段规则，点击「保存正文」时会按规则分段并生成拼音（按换行分段时保留所有换行与空白）。'));
   } else {
     wrap.append(makeHintDetails(
-      '整段视图：每行对应一个段落，空行会保留为空段落。编辑后点击「应用并自动分行」，会按下方规则重新分行并生成分词与拼音（原有逐块拼音会被覆盖）。', '整段视图说明'));
+      '整段视图：每行对应一个段落；按换行分段时会完整保留所有换行、空行和空白字符。编辑后点击「应用并自动分行」，会按下方规则重新分行并生成分词与拼音（原有逐块拼音会被覆盖）。', '整段视图说明'));
   }
   const controls = el('div', { class: 'whole-opts' });
   const modeSel = el('select', { title: '应用时如何分行' });
