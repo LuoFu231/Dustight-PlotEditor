@@ -1337,6 +1337,7 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .rich-editor-wrap { width: 100%; min-width: 0; }
 .rich-editor-wrap > textarea.rich-source { display: none !important; }
 .rich-editor {
+  position: relative;
   width: 100%;
   min-height: 54px;
   padding: 7px 9px;
@@ -1357,11 +1358,18 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .rich-editor:hover { background: var(--vs-bg-input-hover); }
 .rich-editor:focus { border-color: var(--vs-accent); background: var(--vs-bg-input-hover); }
 .rich-editor.is-empty::before {
+  position: absolute;
+  top: 7px;
+  left: 9px;
+  right: 9px;
   content: attr(data-placeholder);
   color: var(--vs-text-disabled);
   pointer-events: none;
   white-space: pre-wrap;
+  user-select: none;
 }
+.rich-editor.is-empty:focus::before { visibility: hidden; }
+.vs-select[hidden] { display: none !important; }
 .sentence-body .raw-rich { min-height: 48px; }
 .whole-editor .rich-editor {
   min-height: 210px;

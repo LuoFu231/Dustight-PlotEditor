@@ -4196,6 +4196,12 @@ function createRichTextarea(textarea, opts = {}) {
       convertTimer = setTimeout(maybeConvertTypedDirectives, 0);
     }
   });
+  editor.addEventListener('pointerdown', (e) => {
+    if (!editor.classList.contains('is-empty')) return;
+    e.preventDefault();
+    editor.focus({ preventScroll: true });
+    setRichSelectionByRawOffsets(editor, 0, 0);
+  });
   editor.addEventListener('beforeinput', (e) => {
     if (composing || e.isComposing || !hashHandler) return;
     if (e.inputType === 'insertText' && e.data === '#') {
@@ -4213,6 +4219,12 @@ function createRichTextarea(textarea, opts = {}) {
   });
   editor.addEventListener('keydown', (e) => {
     if (composing || e.isComposing) return;
+    if (e.key === '#' && hashHandler) {
+      e.preventDefault();
+      e.stopPropagation();
+      hashHandler();
+      return;
+    }
     const chipTarget = e.target && e.target.closest ? e.target.closest('.dir-chip') : null;
     if (chipTarget && editor.contains(chipTarget) && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
@@ -4585,6 +4597,12 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
         const detail = opts(arg(parts, 1) === '2'
           ? Array.from({ length: 7 }, (_, i) => ({ value: String(i), label: `对战 ${i + 1}` }))
           : [{ value: 'b', label: '男生寝室' }, { value: 'g', label: '女生寝室' }], arg(parts, 2, '0'));
+        const syncDetailVisibility = () => {
+          const showDetail = kind.value === '2' || kind.value === '4';
+          detail.hidden = !showDetail;
+          const detailWrapper = detail.closest('.vs-select');
+          if (detailWrapper) detailWrapper.hidden = !showDetail;
+        };
         const syncGame = () => {
           const value = kind.value === '2' ? ['2', detail.value] : kind.value === '4' ? ['4', detail.value] : [kind.value];
           commit(['sgm', ...value]);
@@ -4594,15 +4612,16 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
             ? Array.from({ length: 7 }, (_, i) => ({ value: String(i), label: `对战 ${i + 1}` }))
             : [{ value: 'b', label: '男生寝室' }, { value: 'g', label: '女生寝室' }];
           detail.replaceChildren(...second.map(option => el('option', { value: option.value }, option.label)));
-          detail.hidden = kind.value !== '2' && kind.value !== '4';
           if (kind.value === '2') detail.value = '0';
           else if (kind.value === '4') detail.value = 'b';
+          syncDetailVisibility();
           syncGame();
         });
         detail.dataset.dirFocus = 'detail';
-        detail.hidden = kind.value !== '2' && kind.value !== '4';
         detail.addEventListener('change', syncGame);
         controls.append(kind, detail);
+        syncDetailVisibility();
+        requestAnimationFrame(syncDetailVisibility);
       } else if (name === 'doc') {
         const mode = opts([{ value: 'b', label: '开始显示文档' }, { value: 'e', label: '结束显示文档' }], arg(parts, 1, 'b'));
         mode.dataset.dirFocus = 'mode';
