@@ -4063,7 +4063,7 @@ function createRichTextarea(textarea, opts = {}) {
       e.stopPropagation();
       if (chipActivator) {
         const index = Array.from(editor.querySelectorAll('.dir-chip')).indexOf(chipTarget);
-        chipActivator(index, chipTarget.dataset.directiveRaw);
+        chipActivator(index, chipTarget.dataset.directiveRaw, chipTarget);
       }
       return;
     }
@@ -4098,7 +4098,7 @@ function createRichTextarea(textarea, opts = {}) {
     e.stopPropagation();
     if (chipActivator) {
       const index = Array.from(editor.querySelectorAll('.dir-chip')).indexOf(chip);
-      chipActivator(index, chip.dataset.directiveRaw);
+      chipActivator(index, chip.dataset.directiveRaw, chip);
     }
   });
   editor.addEventListener('paste', (e) => {
@@ -4150,18 +4150,23 @@ function focusRawEditor(area) {
   else if (area) area.focus();
 }
 
+let activeDirectivePopover = null;
+
+function closeDirectivePopover() {
+  if (!activeDirectivePopover) return;
+  const current = activeDirectivePopover;
+  activeDirectivePopover = null;
+  if (typeof current.cleanup === 'function') current.cleanup();
+  current.el.remove();
+}
+
 function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   const bar = el('div', { class: 'directive-bar' });
   const visualPanel = el('div', {
-    class: 'directive-visual-panel',
+    class: 'directive-popover',
+    role: 'dialog',
     hidden: true,
   });
-  const visualToggle = el('button', {
-    class: 'btn small directive-visual-toggle',
-    type: 'button',
-    title: '打开函数参数面板；也可以直接点击正文中的函数图形',
-    'aria-expanded': 'false',
-  }, '函数参数');
   const commandOptions = [
     { value: 'stc', label: '逐字速度' }, { value: 'sts', label: '句间停顿' },
     { value: 'fcl', label: '文字颜色' }, { value: 'bcl', label: '背景颜色' },
@@ -4188,7 +4193,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     onChanged();
     focusRawEditor(rawArea);
   });
-  bar.append(visualToggle, addKind, addDirective);
+  bar.append(addKind, addDirective);
   if (nodeParam) {
     const pbtn = el('button', {
       class: 'btn small',
@@ -4212,9 +4217,36 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     });
     bar.append(pbtn);
   }
-  const tools = el('div', { class: 'directive-tools' }, bar, visualPanel);
+  const tools = el('div', { class: 'directive-tools' }, bar);
   let activeDirectiveIndex = -1;
   let pendingFocusIndex = -1;
+  let activeAnchor = null;
+  const onDocumentMouseDown = (e) => {
+    if (!activeDirectivePopover || activeDirectivePopover.owner !== rawArea) return;
+    if (visualPanel.contains(e.target)) return;
+    if (e.target && e.target.closest && e.target.closest('.dir-chip')) return;
+    closeVisualPanel();
+  };
+  const onDocumentKeyDown = (e) => {
+    if (e.key === 'Escape' && activeDirectivePopover && activeDirectivePopover.owner === rawArea) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeVisualPanel();
+    }
+  };
+  const onViewportChange = () => {
+    if (activeDirectivePopover && activeDirectivePopover.owner === rawArea) closeVisualPanel();
+  };
+  const closeVisualPanel = () => {
+    if (activeDirectivePopover && activeDirectivePopover.owner === rawArea) {
+      closeDirectivePopover();
+      return;
+    }
+    visualPanel.hidden = true;
+    activeDirectiveIndex = -1;
+    pendingFocusIndex = -1;
+    activeAnchor = null;
+  };
   const renderVisualDirectives = () => {
     if (visualPanel.hidden) return;
     const activeInPanel = document.activeElement && visualPanel.contains(document.activeElement) ? document.activeElement : null;
@@ -4353,7 +4385,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
         const current = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
         const target = current[index];
         if (!target) return;
-        activeDirectiveIndex = -1;
+        closeVisualPanel();
         rawArea.value = rawArea.value.slice(0, target.index) + rawArea.value.slice(target.index + target[0].length);
         rawArea.dispatchEvent(new Event('input', { bubbles: true }));
       });
@@ -4369,10 +4401,11 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
         }
       }
     };
-    if (!matches.length) visualPanel.append(el('div', { class: 'directive-visual-empty' }, '这行正文没有指令。可从上方选择一种指令后添加。'));
-    matches.forEach(addDirective);
-    const unknown = matches.filter(match => !KNOWN_DIRECTIVES.has(match[2].split(',')[0].trim()));
-    if (unknown.length) visualPanel.append(el('div', { class: 'directive-visual-note' }, `${unknown.length} 条未知指令以原始文本保留；不会自动修改。`));
+    if (activeDirectiveIndex < 0 || !matches[activeDirectiveIndex]) {
+      closeVisualPanel();
+      return;
+    }
+    addDirective(matches[activeDirectiveIndex], activeDirectiveIndex);
     if (!hadPendingFocus && focusCardIndex >= 0) {
       const cards = visualPanel.querySelectorAll('.directive-card');
       const targetCard = cards[focusCardIndex];
@@ -4390,34 +4423,58 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
       }
     }
   };
-  const openVisualPanel = (index = -1) => {
-    visualPanel.hidden = false;
-    visualToggle.classList.add('primary');
-    visualToggle.setAttribute('aria-expanded', 'true');
-    activeDirectiveIndex = Number.isInteger(index) && index >= 0 ? index : -1;
-    pendingFocusIndex = activeDirectiveIndex;
-    renderVisualDirectives();
-    if (activeDirectiveIndex >= 0) {
-      const activeCard = visualPanel.querySelector('.directive-card.is-active');
-      if (activeCard) activeCard.scrollIntoView({ block: 'nearest' });
-    }
+  const positionVisualPanel = () => {
+    if (!activeDirectivePopover || activeDirectivePopover.owner !== rawArea) return;
+    const anchor = activeAnchor && activeAnchor.isConnected ? activeAnchor : null;
+    const rect = anchor ? anchor.getBoundingClientRect() : rawArea.getBoundingClientRect();
+    const panelRect = visualPanel.getBoundingClientRect();
+    const pad = 8;
+    let left = rect.left;
+    let top = rect.bottom + 6;
+    if (left + panelRect.width > window.innerWidth - pad) left = window.innerWidth - panelRect.width - pad;
+    if (left < pad) left = pad;
+    if (top + panelRect.height > window.innerHeight - pad) top = Math.max(pad, rect.top - panelRect.height - 6);
+    visualPanel.style.left = `${Math.round(left)}px`;
+    visualPanel.style.top = `${Math.round(top)}px`;
   };
-  visualToggle.addEventListener('click', () => {
-    if (visualPanel.hidden) {
-      openVisualPanel(-1);
-    } else {
-      visualPanel.hidden = true;
-      visualToggle.classList.remove('primary');
-      visualToggle.setAttribute('aria-expanded', 'false');
-      activeDirectiveIndex = -1;
-      pendingFocusIndex = -1;
-    }
-  });
+  const openVisualPanel = (index, anchor) => {
+    if (!Number.isInteger(index) || index < 0) return;
+    const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+    if (!matches[index]) return;
+    closeDirectivePopover();
+    activeAnchor = anchor || null;
+    activeDirectiveIndex = index;
+    pendingFocusIndex = index;
+    visualPanel.hidden = false;
+    visualPanel.style.left = '0px';
+    visualPanel.style.top = '0px';
+    document.body.append(visualPanel);
+    activeDirectivePopover = {
+      el: visualPanel,
+      owner: rawArea,
+      cleanup: () => {
+        document.removeEventListener('mousedown', onDocumentMouseDown, true);
+        document.removeEventListener('keydown', onDocumentKeyDown, true);
+        window.removeEventListener('scroll', onViewportChange, true);
+        window.removeEventListener('resize', onViewportChange);
+        visualPanel.hidden = true;
+        visualPanel.remove();
+        activeDirectiveIndex = -1;
+        pendingFocusIndex = -1;
+        activeAnchor = null;
+      },
+    };
+    document.addEventListener('mousedown', onDocumentMouseDown, true);
+    document.addEventListener('keydown', onDocumentKeyDown, true);
+    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('resize', onViewportChange);
+    renderVisualDirectives();
+    positionVisualPanel();
+  };
   rawArea.addEventListener('input', renderVisualDirectives);
   if (rawArea._richEditor) {
-    rawArea._richEditor.setChipActivator((index) => openVisualPanel(index));
+    rawArea._richEditor.setChipActivator((index, raw, chip) => openVisualPanel(index, chip));
   }
-  renderVisualDirectives();
   return tools;
 }
 
