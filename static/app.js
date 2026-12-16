@@ -236,6 +236,20 @@ function deepClone(v) { return JSON.parse(JSON.stringify(v)); }
 function isQuickMode() { return state.editorMode === 'quick'; }
 function collapsedSectionsSet() { return isQuickMode() ? state.quickCollapsedSections : state.collapsedSections; }
 function isSectionCollapsed(key) { return collapsedSectionsSet().has(key); }
+function inspectorSectionKeys() {
+  return isQuickMode() ? ['text', 'choices', 'effects'] : ['basic', 'text', 'random', 'choices', 'effects', 'links'];
+}
+function focusInspectorSection(key) {
+  const keys = inspectorSectionKeys();
+  if (!keys.includes(key)) return false;
+  const collapsed = collapsedSectionsSet();
+  keys.forEach(section => {
+    if (section === key) collapsed.delete(section);
+    else collapsed.add(section);
+  });
+  state.inspDirActive = key;
+  return true;
+}
 
 function nodeIds() { return Object.keys(state.data.nodes || {}); }
 function getNode(id) { return state.data.nodes ? state.data.nodes[id] : undefined; }
@@ -2614,8 +2628,11 @@ function makeSection(title, key, headerExtras = []) {
     h4.append(extra);
   }
   h4.addEventListener('click', () => {
-    if (isSectionCollapsed(key)) collapsedSectionsSet().delete(key);
-    else collapsedSectionsSet().add(key);
+    if (isSectionCollapsed(key)) focusInspectorSection(key);
+    else {
+      collapsedSectionsSet().add(key);
+      if (state.inspDirActive === key) state.inspDirActive = null;
+    }
     rerenderInspector();
   });
   section.append(h4);
@@ -2644,12 +2661,8 @@ function rerenderInspector() {
 function scrollInspectorToChoice(ci) {
   const row = document.getElementById(`choice-row-${ci}`);
   if (row) {
-    const sec = collapsedSectionsSet();
-    if (sec.has('choices')) {
-      sec.delete('choices');
-      rerenderInspector();
-    }
-    setInspDirActive('choices');
+    focusInspectorSection('choices');
+    rerenderInspector();
     lockInspDirSync();
     const target = document.getElementById(`choice-row-${ci}`);
     if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -2701,8 +2714,9 @@ function renderInspector() {
   const node = id ? getNode(id) : null;
   if (state.inspNodeId !== (id || null)) {
     state.inspNodeId = id || null;
-    state.inspDirActive = null;
     state.inspectorScrollLock = false;
+    if (id) focusInspectorSection(isQuickMode() ? 'text' : 'basic');
+    else state.inspDirActive = null;
     if (contentHost) contentHost.scrollTop = 0;
   }
   if (!id || !node || typeof node !== 'object') {
@@ -3310,44 +3324,31 @@ function renderInspectorDir(id, node) {
     ];
   const collapsedSet = collapsedSectionsSet();
   const frag = document.createDocumentFragment();
-  const root = el('div', { class: 'vs-tree-item is-open', title: quick ? '节点内容' : '节点结构' },
+  const root = el('div', { class: 'vs-tree-item dir-root is-open', title: quick ? '节点内容' : '节点结构' },
     el('span', { class: 'dir-arrow' }),
     el('span', { class: 'dir-label' }, quick ? '节点内容' : '节点设置'),
   );
-  root.addEventListener('click', () => {
-    const allCollapsed = defs.every(([key]) => collapsedSet.has(key));
-    if (allCollapsed) defs.forEach(([key]) => collapsedSet.delete(key));
-    else defs.forEach(([key]) => collapsedSet.add(key));
-    rerenderInspector();
-  });
   frag.append(root);
   for (const [key, label] of defs) {
     const collapsed = collapsedSet.has(key);
     const row = el('div', {
       class: 'vs-tree-item dir-row' + (state.inspDirActive === key ? ' is-selected' : '') + (!collapsed ? ' is-open' : ''),
       dataset: { sec: key },
-      title: `${label}（点击定位，点击箭头折叠/展开）`,
+      title: `${label}（选中后展开此分区，并收起其他分区）`,
     },
       el('span', { class: 'dir-arrow' }),
       el('span', { class: 'dir-label' }, label),
       counts[key] !== null ? el('span', { class: 'dir-count' }, String(counts[key])) : null,
     );
-    const arrow = row.querySelector('.dir-arrow');
-    arrow.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (collapsedSet.has(key)) collapsedSet.delete(key);
-      else collapsedSet.add(key);
-      rerenderInspector();
-    });
     row.addEventListener('click', () => {
-      if (collapsedSet.has(key)) collapsedSet.delete(key);
+      focusInspectorSection(key);
       rerenderInspector();
       setInspDirActive(key);
       requestAnimationFrame(() => scrollInspectorToSection(key));
       return;
     });
     frag.append(row);
-    if (key === 'choices' && Array.isArray(node.choices) && node.choices.length) {
+    if (!collapsed && key === 'choices' && Array.isArray(node.choices) && node.choices.length) {
       node.choices.forEach((c, ci) => {
         const text = String((c && c.text) || '').trim() || (c && c.to_id ? `→ ${c.to_id}` : '（占位空行）');
         const child = el('div', { class: 'vs-tree-item dir-child', title: `定位到选项 ${choiceLabel(ci)}` },
@@ -3355,15 +3356,14 @@ function renderInspectorDir(id, node) {
           el('span', { class: 'dir-label' }, text),
         );
         child.addEventListener('click', () => {
-          if (collapsedSet.has('choices')) collapsedSet.delete('choices');
-          state.inspDirActive = 'choices';
+          focusInspectorSection('choices');
           rerenderInspector();
           requestAnimationFrame(() => scrollInspectorToChoice(ci));
         });
         frag.append(child);
       });
     }
-    if (key === 'effects' && Array.isArray(node.effects) && node.effects.length) {
+    if (!collapsed && key === 'effects' && Array.isArray(node.effects) && node.effects.length) {
       node.effects.forEach((eff, ei) => {
         const opLabel = quick ? ({ set: '设置', add: '增加', sub: '减少', toggle: '取反' }[eff && eff.op] || (eff && eff.op) || '') : (eff && eff.op ? eff.op : '');
         const label = `${eff && eff.key ? eff.key : '?'} ${opLabel}`.trim();
@@ -3372,8 +3372,7 @@ function renderInspectorDir(id, node) {
           el('span', { class: 'dir-label' }, label),
         );
         child.addEventListener('click', () => {
-          if (collapsedSet.has('effects')) collapsedSet.delete('effects');
-          state.inspDirActive = 'effects';
+          focusInspectorSection('effects');
           rerenderInspector();
           requestAnimationFrame(() => {
             const rowEl = document.getElementById(`effect-row-${ei}`);
@@ -3554,8 +3553,16 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   custom.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); doInsertCustom(); }
   });
-  const visualPanel = el('div', { class: 'directive-visual-panel', hidden: true });
-  const visualToggle = el('button', { class: 'btn small', type: 'button' }, '可视化指令');
+  const visualPanel = el('div', {
+    class: 'directive-visual-panel',
+    hidden: !/[#@]\([^)]*\)/.test(rawArea.value),
+  });
+  const visualToggle = el('button', {
+    class: 'btn small primary directive-visual-toggle',
+    type: 'button',
+    title: '图形化编辑 #(stc,…)、#(sts,…) 等剧情函数',
+    'aria-expanded': String(!visualPanel.hidden),
+  }, '函数图形化编辑');
   const commandOptions = [
     { value: 'stc', label: '逐字速度' }, { value: 'sts', label: '句间停顿' },
     { value: 'fcl', label: '文字颜色' }, { value: 'bcl', label: '背景颜色' },
@@ -3577,7 +3584,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     onChanged();
     rawArea.focus();
   });
-  bar.append(preset, custom, insertBtn, visualToggle, insertKind, insertVisual);
+  bar.append(visualToggle, insertKind, insertVisual, preset, custom, insertBtn);
   if (nodeParam) {
     const pbtn = el('button', {
       class: 'btn small',
@@ -3729,9 +3736,11 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
   visualToggle.addEventListener('click', () => {
     visualPanel.hidden = !visualPanel.hidden;
     visualToggle.classList.toggle('primary', !visualPanel.hidden);
+    visualToggle.setAttribute('aria-expanded', String(!visualPanel.hidden));
     renderVisualDirectives();
   });
   rawArea.addEventListener('input', renderVisualDirectives);
+  renderVisualDirectives();
   return tools;
 }
 
@@ -4131,7 +4140,7 @@ function buildWholeTextView(container, opts) {
     updateMeta();
   });
   updateMeta();
-  wrap.append(area, meta);
+  wrap.append(area, buildDirectiveBar(area, () => {}, getNode(nodeId)?.parameter), meta);
   if (!quick) {
     wrap.append(el('div', { class: 'whole-warn' },
       '提示：应用会重新生成 raw 的单引号分词与 code 拼音；如需保留手工分词，请切回「单句视图」逐段编辑。'));
@@ -5033,7 +5042,6 @@ function jumpToIssue(issue) {
     toast('这个问题涉及高级字段，已切换到专业模式', '');
   }
   if (state.activePanel !== 'tree') switchTab('tree');
-  if (section) collapsedSectionsSet().delete(section);
   if (issue.rtIndex !== undefined && issue.rtIndex !== null) {
     state.randomOpen.add(`${id}:rand:${issue.rtIndex}`);
   }
@@ -5047,6 +5055,7 @@ function jumpToIssue(issue) {
     setRowOpen(`${id}:rand-${issue.rtIndex}`, issue.pairIndex, true);
   }
   selectNode(id);
+  if (focusInspectorSection(section)) rerenderInspector();
   centerOnNode(id);
   renderIssues();
   requestAnimationFrame(() => {
@@ -5212,7 +5221,7 @@ function openHelpModal() {
       ['双击画布', '在鼠标位置新增节点；拖节点右侧圆点可连线'],
     ]),
     card('面板与层级', [
-      ['检查器目录', '右侧检查器左边目录按「目录 + 内容」列出各分区，点击定位，滚动时自动高亮'],
+      ['检查器目录', '选中分区会自动展开该分区并收起其他分区；滚动时目录自动高亮'],
       ['折叠标志', '目录 / 分区 / 随机正文 / 单句统一使用直角 > 形折叠标志，展开时旋转 90°'],
       ['标签拖拽', '拖动标签页可单独拖出成浮动窗口或停靠到左 / 右 / 底部；拖出后不在当前标签栏显示，可从「视图」菜单随时切换回来'],
       ['标题栏拖拽', '拖动面板标题栏可停靠到左 / 右 / 底 / 中间区域或浮动；靠近边缘出现吸附区，双击恢复默认'],
@@ -8032,6 +8041,9 @@ function setEditorMode(mode, opts = {}) {
   state.editorMode = next;
   try { localStorage.setItem('dustightPlotMode', next); } catch (e) { /* ignore */ }
   applyModeUI();
+  const activeSection = inspectorSectionKeys().includes(state.inspDirActive)
+    ? state.inspDirActive : (next === 'quick' ? 'text' : 'basic');
+  focusInspectorSection(activeSection);
   if (opts.rerender === false) return;
   renderInspector();
   toast(next === 'quick' ? '已切换到快速模式：只显示正文、选项、条件与效果' : '已切换到专业模式：显示完整字段与高级功能', 'ok');
