@@ -2974,7 +2974,7 @@ async function linesToPairs(lines, tokenize = true) {
     if (line === '') {
       pairsByIndex[idx] = ['', ''];
     } else if (isDirectiveOnlyLine(line)) {
-      pairsByIndex[idx] = [`${line.trim()} '`, ''];
+      pairsByIndex[idx] = [`${line}'`, ''];
     } else {
       normal.push({ idx, raw: quoteParameterTokens(line) });
     }
