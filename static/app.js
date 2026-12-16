@@ -3175,62 +3175,58 @@ function buildWholeTextView(container, opts) {
   const draftKey = `${nodeId}:${rowKeyBase}`;
   const wrap = el('div', { class: 'whole-editor' });
   if (quick) {
-    wrap.append(el('div', { class: 'whole-hint' }, '直接输入或粘贴整段剧情，点击「保存正文」时会自动分段并生成拼音。'));
+    wrap.append(el('div', { class: 'whole-hint' }, '直接输入或粘贴整段剧情，选择下方分段规则，点击「保存正文」时会按规则分段并生成拼音。'));
   } else {
     wrap.append(makeHintDetails(
       '整段视图：每行对应一个段落。编辑后点击「应用并自动分行」，会按下方规则重新分行并生成分词与拼音（原有逐块拼音会被覆盖）。', '整段视图说明'));
   }
-  let modeSel = null, maxChk = null, maxNum = null;
-  if (!quick) {
-    const controls = el('div', { class: 'whole-opts' });
-    modeSel = el('select', { title: '应用时如何分行' });
-    modeSel.append(
-      el('option', { value: 'sentence' }, '按句自动分行（。！？…）'),
-      el('option', { value: 'whole' }, '按换行分段（不拆句）'),
-    );
-    modeSel.value = state.splitMode === 'whole' ? 'whole' : 'sentence';
-    maxChk = el('input', { type: 'checkbox' });
-    maxChk.checked = Number(state.splitMaxLen) >= 4;
-    maxNum = el('input', { type: 'number', min: '8', max: '200', step: '1', value: String(Number(state.splitMaxLen) >= 4 ? state.splitMaxLen : 40) });
-    maxNum.disabled = !maxChk.checked;
-    controls.append(modeSel, el('label', { class: 'check' }, maxChk, '过长再分'), maxNum, el('span', { class: 'muted small' }, '字/行'));
-    wrap.append(controls);
-  }
+  const controls = el('div', { class: 'whole-opts' });
+  const modeSel = el('select', { title: '应用时如何分行' });
+  modeSel.append(
+    el('option', { value: 'sentence' }, '按句自动分行（。！？…）'),
+    el('option', { value: 'whole' }, '按换行分段（不拆句）'),
+  );
+  modeSel.value = state.splitMode === 'whole' ? 'whole' : 'sentence';
+  const maxChk = el('input', { type: 'checkbox' });
+  maxChk.checked = Number(state.splitMaxLen) >= 4;
+  const maxNum = el('input', { type: 'number', min: '8', max: '200', step: '1', value: String(Number(state.splitMaxLen) >= 4 ? state.splitMaxLen : 40) });
+  maxNum.disabled = !maxChk.checked;
+  controls.append(modeSel, el('label', { class: 'check' }, maxChk, '过长再分'), maxNum, el('span', { class: 'muted small' }, '字/行'));
+  wrap.append(controls);
 
   const area = el('textarea', { rows: 10, spellcheck: 'false', placeholder: quick ? '在这里输入这段剧情的正文…' : '在这里输入或粘贴整段正文，每行一段…' });
   if (quick && idPrefix === 'text') area.id = 'text-quick-area';
   const currentRaw = combinedRawText(arrGet());
   area.value = Object.prototype.hasOwnProperty.call(state.wholeDrafts, draftKey) ? state.wholeDrafts[draftKey] : currentRaw;
   const meta = el('div', { class: 'whole-meta' });
-  const getLines = () => quick
-    ? splitPassageToLines(area.value, 'sentence', Number(state.splitMaxLen) >= 4 ? clamp(Number(state.splitMaxLen) || 40, 8, 200) : 0)
-    : splitPassageToLines(area.value, modeSel.value, maxChk.checked ? clamp(Number(maxNum.value) || 40, 8, 200) : 0);
+  const getLines = () => {
+    const limit = maxChk.checked ? clamp(Number(maxNum.value) || 40, 8, 200) : 0;
+    return splitPassageToLines(area.value, modeSel.value, limit);
+  };
   const updateMeta = () => {
     const lines = getLines();
     meta.textContent = quick
       ? `当前 ${area.value.split(/\r?\n/).length} 行 · 保存时会拆成 ${lines.length} 段`
       : `当前 ${area.value.split(/\r?\n/).length} 行 · 按当前规则会拆成 ${lines.length} 段`;
   };
-  if (!quick) {
-    modeSel.addEventListener('change', () => {
-      state.splitMode = modeSel.value;
-      try { localStorage.setItem('dustightPlotSplitMode', state.splitMode); } catch (e) {}
-      updateMeta();
-    });
-    maxChk.addEventListener('change', () => {
-      maxNum.disabled = !maxChk.checked;
-      state.splitMaxLen = maxChk.checked ? clamp(Number(maxNum.value) || 40, 8, 200) : 0;
+  modeSel.addEventListener('change', () => {
+    state.splitMode = modeSel.value;
+    try { localStorage.setItem('dustightPlotSplitMode', state.splitMode); } catch (e) {}
+    updateMeta();
+  });
+  maxChk.addEventListener('change', () => {
+    maxNum.disabled = !maxChk.checked;
+    state.splitMaxLen = maxChk.checked ? clamp(Number(maxNum.value) || 40, 8, 200) : 0;
+    try { localStorage.setItem('dustightPlotSplitMaxLen', String(state.splitMaxLen)); } catch (e) {}
+    updateMeta();
+  });
+  maxNum.addEventListener('input', () => {
+    if (maxChk.checked) {
+      state.splitMaxLen = clamp(Number(maxNum.value) || 40, 8, 200);
       try { localStorage.setItem('dustightPlotSplitMaxLen', String(state.splitMaxLen)); } catch (e) {}
-      updateMeta();
-    });
-    maxNum.addEventListener('input', () => {
-      if (maxChk.checked) {
-        state.splitMaxLen = clamp(Number(maxNum.value) || 40, 8, 200);
-        try { localStorage.setItem('dustightPlotSplitMaxLen', String(state.splitMaxLen)); } catch (e) {}
-      }
-      updateMeta();
-    });
-  }
+    }
+    updateMeta();
+  });
   area.addEventListener('input', () => {
     state.wholeDrafts[draftKey] = area.value;
     updateMeta();

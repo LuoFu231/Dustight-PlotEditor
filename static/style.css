@@ -1499,6 +1499,7 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 /* ================= Status bar ================= */
 #statusbar {
   height: 24px; flex: 0 0 auto;
+  position: relative; overflow: hidden;
   display: flex; align-items: center; justify-content: space-between;
   padding: 0 10px;
   background: var(--vs-status-bg);
@@ -1508,10 +1509,43 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
   font-weight: 500;
   transition: background .16s ease, color .16s ease, border-color .16s ease;
 }
+#statusbar > * { position: relative; z-index: 1; }
 #statusbar.is-busy {
   background: var(--vs-accent);
   border-top-color: transparent;
   color: var(--vs-accent-fg);
+}
+#statusbar.is-busy::before {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0; left: -40%;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.26), transparent);
+  animation: statusBusySweep 1.25s linear infinite;
+  pointer-events: none;
+  z-index: 0;
+}
+#statusbar.is-busy::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.9), transparent);
+  transform: translateX(-100%);
+  animation: statusBusyBar 1.35s ease-in-out infinite;
+  pointer-events: none;
+  z-index: 0;
+}
+@keyframes statusBusySweep {
+  from { transform: translateX(0); }
+  to { transform: translateX(350%); }
+}
+@keyframes statusBusyBar {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #statusbar.is-busy::before, #statusbar.is-busy::after { animation: none; }
 }
 .status-right { display: flex; align-items: center; gap: 12px; }
 .status-zoom {
