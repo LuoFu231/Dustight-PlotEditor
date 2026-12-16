@@ -4080,6 +4080,7 @@ function createRichTextarea(textarea, opts = {}) {
   renderRichEditor(editor, textarea.value);
   ensureRichSelectionTracker();
   let chipActivator = null;
+  let hashHandler = null;
   let composing = false;
   let convertTimer = 0;
   let suppressRender = 0;
@@ -4165,6 +4166,13 @@ function createRichTextarea(textarea, opts = {}) {
     if (containsEditableDirectiveText(editor)) {
       clearTimeout(convertTimer);
       convertTimer = setTimeout(maybeConvertTypedDirectives, 0);
+    }
+  });
+  editor.addEventListener('beforeinput', (e) => {
+    if (composing || e.isComposing || !hashHandler) return;
+    if (e.inputType === 'insertText' && e.data === '#') {
+      e.preventDefault();
+      hashHandler();
     }
   });
   editor.addEventListener('input', () => {
@@ -4276,6 +4284,7 @@ function createRichTextarea(textarea, opts = {}) {
       editor.focus({ preventScroll: true });
     },
     setChipActivator: (fn) => { chipActivator = typeof fn === 'function' ? fn : null; },
+    setHashHandler: (fn) => { hashHandler = typeof fn === 'function' ? fn : null; },
   };
   return el('div', { class: 'rich-editor-wrap' }, editor, textarea);
 }
@@ -4309,7 +4318,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     title: '添加剧情函数（在光标处选择类型并填写参数）',
     'aria-label': '添加剧情函数',
   }, '＋');
-  addDirective.addEventListener('click', () => {
+  const addDirectiveAtCursor = () => {
     const beforeStart = rawArea._richEditor ? rawArea._richEditor.getSelectionOffsets() : null;
     const start = beforeStart ? beforeStart.start : (rawArea.selectionStart ?? rawArea.value.length);
     const before = rawArea.value.slice(0, start);
@@ -4325,7 +4334,11 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     const newIndex = matches.findIndex(match => match.index === directiveOffset);
     const chips = [...editor.querySelectorAll('.dir-chip')];
     if (newIndex >= 0 && chips[newIndex]) openInlineDirective(newIndex, chips[newIndex], { focusType: true });
-  });
+  };
+  addDirective.addEventListener('click', addDirectiveAtCursor);
+  if (rawArea._richEditor && rawArea._richEditor.setHashHandler) {
+    rawArea._richEditor.setHashHandler(addDirectiveAtCursor);
+  }
   bar.append(addDirective);
   if (nodeParam) {
     const pbtn = el('button', {
@@ -6121,7 +6134,7 @@ function openHelpModal() {
       ['#(doc,…)', '弹出文档'],
       ['#(get,id)', '获得道具'],
       ['#(msc,N)', '切换背景音乐（0 = 停止）'],
-      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。选项目标节点支持搜索 id 或正文；条件只保留 Scratch 式图形化编程：变量比较 / 道具持有 / 条件分组、满足 / 不满足、且 / 或，变量名和道具编号都可搜索选择，修改即时生效'],
+      ['图形指令', '正文里的 #(…) / @(…) 自动显示为紧凑图形令牌；点击令牌可在原地切换类型并编辑参数（✓ / Enter / Esc / 点击别处完成），工具栏 ＋ 或正文里手动输入 # 都会在光标处插入指令并立刻打开类型与参数选择，指令后缺少空格会显示警告；手动输入或粘贴完整指令会自动转换，光标紧邻令牌时按 Backspace / Delete 删除。选项目标节点支持搜索 id 或正文；条件只保留 Scratch 式图形化编程：变量比较 / 道具持有 / 条件分组、满足 / 不满足、且 / 或，变量名和道具编号都可搜索选择，修改即时生效'],
       ['parameter', '单独的 parameter 块会被替换成节点 parameter 变量值'],
     ]),
     card('整段输入 / 自动分行', [
