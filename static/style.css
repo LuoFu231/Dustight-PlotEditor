@@ -1357,6 +1357,7 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 }
 .rich-editor:hover { background: var(--vs-bg-input-hover); }
 .rich-editor:focus { border-color: var(--vs-accent); background: var(--vs-bg-input-hover); }
+.rich-editor.has-trailing-newline::after { content: ' '; opacity: 0; white-space: pre; }
 .rich-editor.is-empty::before {
   position: absolute;
   top: 7px;
