@@ -77,6 +77,7 @@ const state = {
   activeIssue: null,
   issueFilter: 'all',
   textView: 'sentence',
+  randomTextView: 'sentence',
   splitMode: 'sentence',
   splitMaxLen: 40,
   wholeDrafts: {},
@@ -3014,6 +3015,16 @@ function setTextView(mode) {
   rerenderInspector();
 }
 
+function setRandomTextViewSilent(mode) {
+  state.randomTextView = mode === 'paragraph' ? 'paragraph' : 'sentence';
+  try { localStorage.setItem('dustightPlotRandomTextView', state.randomTextView); } catch (e) {}
+}
+
+function setRandomTextView(mode) {
+  setRandomTextViewSilent(mode);
+  rerenderInspector();
+}
+
 function openNodeSection(nodeId, sectionKey, choiceIndex) {
   if (!getNode(nodeId)) return;
   if (isQuickMode() && (sectionKey === 'basic' || sectionKey === 'random' || sectionKey === 'links')) {
@@ -3265,6 +3276,18 @@ function renderInspector() {
     });
   }
   const randList = el('div');
+  const randToolbar = el('div', { class: 'text-toolbar' });
+  const randViewSeg = el('div', { class: 'seg', title: '在单句列表和整段视图之间切换随机正文' });
+  for (const [mode, label] of [['sentence', '单句视图'], ['paragraph', '整段视图']]) {
+    const button = el('button', { class: 'seg-btn' + (state.randomTextView === mode ? ' active' : '') }, label);
+    button.addEventListener('click', () => {
+      if (state.randomTextView !== mode) setRandomTextView(mode);
+    });
+    randViewSeg.append(button);
+  }
+  randToolbar.append(randViewSeg, el('span', { class: 'muted small' },
+    state.randomTextView === 'paragraph' ? '整段编辑，应用后写回当前随机正文' : '逐句编辑，编号按「随机正文.句」显示'));
+  randSec._content.append(randToolbar);
   randSec._content.append(randList);
   if (!Array.isArray(node.random_texts) || node.random_texts.length === 0) {
     randList.append(el('div', { class: 'empty-list' }, '还没有随机正文。点上方「＋」添加。'));
@@ -3315,17 +3338,19 @@ function renderInspector() {
         const condTools = makeConditionTools(condInput);
         condField.append(condTools, condMsg);
         bodyWrap.append(condField);
-        appendTextArrayEditor(bodyWrap, {
+        const randomTextOpts = {
           nodeId: id,
           arrGet: () => rt.text,
           arrSet: (v) => { rt.text = v; },
           idPrefix: `rand-${ri}`,
           rowKeyBase: `${id}:rand-${ri}`,
-          rawLabel: '随机正文',
+          rawLabel: `随机正文 ${ri + 1}`,
           onChange: () => { markDirty(); scheduleTreeRender(); scheduleValidate(); },
           onStructural: () => { markDirty(); scheduleTreeRender(); scheduleValidate(); rerenderInspector(); },
           onOpenTokens: (pairIndex) => openTokensFor(id, 'random', ri, pairIndex),
-        });
+        };
+        if (state.randomTextView === 'paragraph') buildWholeTextView(bodyWrap, randomTextOpts);
+        else appendTextArrayEditor(bodyWrap, { ...randomTextOpts, numberLabel: (pairIndex) => `${ri + 1}.${pairIndex + 1}` });
         item.append(bodyWrap);
       }
       randList.append(item);
@@ -5228,7 +5253,7 @@ function buildWholeTextView(container, opts) {
 }
 
 function appendTextArrayEditor(container, opts) {
-  const { nodeId, arrGet, arrSet, idPrefix, rowKeyBase, rawLabel = '正文', onChange, onStructural, onOpenTokens } = opts;
+  const { nodeId, arrGet, arrSet, idPrefix, rowKeyBase, rawLabel = '正文', onChange, onStructural, onOpenTokens, numberLabel } = opts;
   let arr = arrGet();
   if (!Array.isArray(arr)) arr = null;
 
@@ -5302,7 +5327,7 @@ function appendTextArrayEditor(container, opts) {
     const kind = readable ? '正文' : (raw.trim() === "'" || (raw.trim() && stripDirectives(raw).trim() === '') ? '指令 / 空行' : '空行');
     const row = el('div', { class: 'sentence-row' + (open ? ' open' : ' collapsed'), id: `${idPrefix}-pair-${p}` });
     const head = el('div', { class: 'sentence-head', title: open ? '点击收起' : '点击展开' });
-    const idxSpan = el('span', { class: 'idx-badge s-idx' }, String(p + 1));
+    const idxSpan = el('span', { class: 'idx-badge s-idx' }, numberLabel ? numberLabel(p) : String(p + 1));
     const kindSpan = el('span', { class: 's-kind' }, kind);
     const prevSpan = el('span', { class: 's-preview', style: { flex: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--vs-text-3)', fontSize: '11px', fontFamily: 'var(--vs-mono)' } }, readable || raw.trim() || '(空行)');
     const caret = el('span', { class: 'mini-btn tri-btn' + (open ? ' is-open' : '') }, COLLAPSE_TRI);
@@ -6086,6 +6111,9 @@ function jumpToIssue(issue) {
   }
   if (section === 'text' && !isQuickMode() && state.textView === 'paragraph') {
     setTextViewSilent('sentence');
+  }
+  if (section === 'random' && issue.pairIndex !== undefined && issue.pairIndex !== null && state.randomTextView === 'paragraph') {
+    setRandomTextViewSilent('sentence');
   }
   if (section === 'text' && issue.pairIndex !== undefined && issue.pairIndex !== null) {
     setRowOpen(`${id}:text`, issue.pairIndex, true);
@@ -9233,6 +9261,8 @@ async function init() {
   }
   const savedView = localStorage.getItem('dustightPlotTextView');
   if (savedView === 'paragraph' || savedView === 'sentence') state.textView = savedView;
+  const savedRandomView = localStorage.getItem('dustightPlotRandomTextView');
+  if (savedRandomView === 'paragraph' || savedRandomView === 'sentence') state.randomTextView = savedRandomView;
   const savedSplitMode = localStorage.getItem('dustightPlotSplitMode');
   if (savedSplitMode === 'sentence' || savedSplitMode === 'whole') state.splitMode = savedSplitMode;
   const savedSplitMax = localStorage.getItem('dustightPlotSplitMaxLen');
