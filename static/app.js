@@ -3968,7 +3968,7 @@ function serializeRichNode(node) {
   if (node.nodeType === 3) return (node.nodeValue || '').replace(/\u00a0/g, ' ');
   if (node.nodeType !== 1) return '';
   if (node.dataset && node.dataset.directiveRaw !== undefined) return node.dataset.directiveRaw;
-  if (node.tagName === 'BR') return '\n';
+  if (node.tagName === 'BR') return node.dataset && node.dataset.eol === '1' ? '' : '\n';
   let out = '';
   for (const child of node.childNodes) out += serializeRichNode(child);
   if (/^(DIV|P|LI)$/.test(node.tagName)) out += '\n';
@@ -3978,30 +3978,45 @@ function serializeRichNode(node) {
 function serializeRichFragment(fragment) {
   const nodes = Array.from(fragment.childNodes);
   let out = '';
+  let lineStarted = false;
   let lastWasBlock = false;
   nodes.forEach((node, index) => {
     if (node.nodeType === 1 && /^(DIV|P|LI)$/.test(node.tagName)) {
-      if ((lastWasBlock || out) && !out.endsWith('\n')) out += '\n';
       const children = Array.from(node.childNodes);
       const placeholderBreak = children.length === 1
         && children[0].nodeType === 1
-        && children[0].tagName === 'BR';
+        && children[0].tagName === 'BR'
+        && !(children[0].dataset && (children[0].dataset.eol === '1' || children[0].dataset.richNl === '1'));
+      let blockContent = '';
       if (!placeholderBreak) {
-        for (const child of children) out += serializeRichNode(child);
+        for (const child of children) blockContent += serializeRichNode(child);
       }
+      if (lineStarted) out += '\n';
+      out += blockContent;
+      lineStarted = true;
       lastWasBlock = true;
       return;
     }
     if (node.nodeType === 1 && node.tagName === 'BR') {
-      if (index === nodes.length - 1) return;
-      if (lastWasBlock && !out.endsWith('\n')) out += '\n';
+      if (node.dataset && node.dataset.eol === '1') return;
+      const renderedNewline = node.dataset && node.dataset.richNl === '1';
+      if (!renderedNewline && index === nodes.length - 1) return;
+      if (lastWasBlock) {
+        out += '\n';
+        lastWasBlock = false;
+      }
       out += '\n';
-      lastWasBlock = false;
+      lineStarted = true;
       return;
     }
-    if (lastWasBlock && !out.endsWith('\n')) out += '\n';
-    out += serializeRichNode(node);
-    lastWasBlock = false;
+    const inline = serializeRichNode(node);
+    if (!inline && node.nodeType === 3) return;
+    if (lastWasBlock) {
+      out += '\n';
+      lastWasBlock = false;
+    }
+    out += inline;
+    lineStarted = true;
   });
   return out;
 }
@@ -4030,10 +4045,26 @@ function renderRichEditor(editor, raw) {
   if (activeInlineDirective && activeInlineDirective.editor === editor) abandonActiveInlineDirective();
   const text = String(raw ?? '');
   editor.textContent = '';
+  const appendText = (value) => {
+    const lines = value.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i]) editor.append(document.createTextNode(lines[i]));
+      if (i < lines.length - 1) {
+        const br = document.createElement('br');
+        br.dataset.richNl = '1';
+        editor.append(br);
+      }
+    }
+  };
   for (const segment of parseDirectiveSegments(text)) {
-    editor.append(segment.type === 'text' ? document.createTextNode(segment.text) : createDirectiveChipNode(segment));
+    if (segment.type === 'text') appendText(segment.text);
+    else editor.append(createDirectiveChipNode(segment));
   }
-  editor.classList.toggle('has-trailing-newline', text.endsWith('\n'));
+  if (text.endsWith('\n')) {
+    const sentinel = document.createElement('br');
+    sentinel.dataset.eol = '1';
+    editor.append(sentinel);
+  }
   editor.classList.toggle('is-empty', !text);
 }
 
@@ -4064,7 +4095,18 @@ function locateRichRawOffset(editor, target) {
       return;
     }
     if (node.tagName === 'BR') {
+      const parent = node.parentNode;
+      const index = Array.prototype.indexOf.call(parent.childNodes, node);
+      if (node.dataset && node.dataset.eol === '1') {
+        if (target <= pos) result = { node: parent, offset: index };
+        return;
+      }
+      if (target <= pos) {
+        result = { node: parent, offset: index };
+        return;
+      }
       pos += 1;
+      if (target <= pos) result = { node: parent, offset: index + 1 };
       return;
     }
     for (const child of node.childNodes) {
@@ -4184,7 +4226,6 @@ function createRichTextarea(textarea, opts = {}) {
   const syncFromEditor = () => {
     if (composing) return;
     const raw = serializeRichEditor(editor);
-    editor.classList.toggle('has-trailing-newline', raw.endsWith('\n'));
     editor.classList.toggle('is-empty', !raw);
     if (textarea.value !== raw) {
       textarea.value = raw;
@@ -4199,13 +4240,14 @@ function createRichTextarea(textarea, opts = {}) {
     setRichSelectionByRawOffsets(editor, caret);
   };
   const insertContent = (text, selectionOverride = null) => {
-    if (!text) return;
+    const safeText = String(text ?? '').replace(/\r\n?/g, '\n');
+    if (!safeText) return;
     const raw = serializeRichEditor(editor);
     const selection = selectionOverride || getRichSelectionOffsets(editor);
     const start = selection ? selection.start : raw.length;
     const end = selection ? selection.end : start;
-    const nextRaw = raw.slice(0, start) + text + raw.slice(end);
-    setRawAndCaret(nextRaw, start + text.length);
+    const nextRaw = raw.slice(0, start) + safeText + raw.slice(end);
+    setRawAndCaret(nextRaw, start + safeText.length);
   };
   const refresh = () => {
     clearTimeout(convertTimer);
@@ -4248,23 +4290,34 @@ function createRichTextarea(textarea, opts = {}) {
   });
   editor.addEventListener('beforeinput', (e) => {
     if (composing || e.isComposing) return;
+    if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
+      e.preventDefault();
+      insertContent('\n');
+      return;
+    }
+    if (e.inputType === 'insertText' && typeof e.data === 'string' && /[\r\n]/.test(e.data)) {
+      e.preventDefault();
+      insertContent(e.data.replace(/\r\n?/g, '\n'));
+      return;
+    }
     if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteContentForward') {
       const selection = getRichSelectionOffsets(editor);
+      if (!selection) return;
       const raw = serializeRichEditor(editor);
-      if (selection && raw.endsWith('\n')) {
-        const collapsed = selection.start === selection.end;
-        const reachesTrailingNewline = collapsed
-          ? (e.inputType === 'deleteContentBackward'
-            ? selection.end === raw.length
-            : selection.end === raw.length - 1)
-          : selection.end === raw.length;
-        if (!reachesTrailingNewline) return;
+      const collapsed = selection.start === selection.end;
+      if (!collapsed) {
+        if (!raw.slice(selection.start, selection.end).includes('\n')) return;
         e.preventDefault();
-        const start = collapsed ? raw.length - 1 : selection.start;
-        const end = raw.length;
-        setRawAndCaret(raw.slice(0, start) + raw.slice(end), start);
+        setRawAndCaret(raw.slice(0, selection.start) + raw.slice(selection.end), selection.start);
         return;
       }
+      const pos = selection.start;
+      const newlineAt = e.inputType === 'deleteContentBackward' ? pos - 1 : pos;
+      if (newlineAt < 0 || newlineAt >= raw.length || raw[newlineAt] !== '\n') return;
+      e.preventDefault();
+      const start = e.inputType === 'deleteContentBackward' ? pos - 1 : pos;
+      setRawAndCaret(raw.slice(0, start) + raw.slice(start + 1), start);
+      return;
     }
   });
   editor.addEventListener('input', (e) => {
