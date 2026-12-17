@@ -1357,7 +1357,6 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 }
 .rich-editor:hover { background: var(--vs-bg-input-hover); }
 .rich-editor:focus { border-color: var(--vs-accent); background: var(--vs-bg-input-hover); }
-.rich-editor.has-trailing-newline::after { content: ' '; opacity: 0; white-space: pre; }
 .rich-editor.is-empty::before {
   position: absolute;
   top: 7px;
@@ -1425,8 +1424,6 @@ body.dock-dragging { user-select: none; cursor: grabbing; }
 .dir-chip.tone-unknown, .dir-chip.tone-event { background: var(--vs-warning-bg); color: var(--vs-warning); }
 
 .directive-bar { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0 7px; align-items: center; }
-.directive-type-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 7px; }
-.directive-type-grid .btn { justify-content: flex-start; min-height: 34px; }
 .directive-bar select { width: auto; height: var(--vs-h-sm); padding: 0 6px; font-size: 11px; }
 .directive-bar .vs-select { width: auto; height: var(--vs-h-sm); padding: 0; font-size: 11px; }
 .directive-bar .vs-select-trigger { padding: 0 5px 0 6px; gap: 3px; }

@@ -4016,7 +4016,6 @@ function renderRichEditor(editor, raw) {
   for (const segment of parseDirectiveSegments(text)) {
     editor.append(segment.type === 'text' ? document.createTextNode(segment.text) : createDirectiveChipNode(segment));
   }
-  editor.classList.toggle('has-trailing-newline', text.endsWith('\n'));
   editor.classList.toggle('is-empty', !text);
 }
 
@@ -4165,31 +4164,43 @@ function createRichTextarea(textarea, opts = {}) {
     sel.addRange(range);
     lastRichSelection = { editor, range: range.cloneRange() };
   };
+  const getInsertRange = () => {
+    const current = rememberSelection();
+    if (current) return current.cloneRange();
+    if (lastRichSelection && lastRichSelection.editor === editor && editor.isConnected) {
+      const saved = lastRichSelection.range;
+      if (editor.contains(saved.startContainer) && editor.contains(saved.endContainer)) {
+        try { return saved.cloneRange(); } catch (e) { /* ignore */ }
+      }
+    }
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    return range;
+  };
   const syncFromEditor = () => {
     if (composing) return;
     const raw = serializeRichEditor(editor);
-    editor.classList.toggle('has-trailing-newline', raw.endsWith('\n'));
     editor.classList.toggle('is-empty', !raw);
-    if (textarea.value !== raw) {
-      textarea.value = raw;
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-  };
-  const setRawAndCaret = (raw, caret) => {
+    if (textarea.value === raw) return;
     textarea.value = raw;
-    renderRichEditor(editor, raw);
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    editor.focus({ preventScroll: true });
-    setRichSelectionByRawOffsets(editor, caret);
   };
   const insertContent = (text) => {
     if (!text) return;
-    const raw = serializeRichEditor(editor);
-    const selection = getRichSelectionOffsets(editor);
-    const start = selection ? selection.start : raw.length;
-    const end = selection ? selection.end : start;
-    const nextRaw = raw.slice(0, start) + text + raw.slice(end);
-    setRawAndCaret(nextRaw, start + text.length);
+    const range = getInsertRange();
+    editor.focus({ preventScroll: true });
+    range.deleteContents();
+    let inserted = false;
+    for (const segment of parseDirectiveSegments(text)) {
+      const node = segment.type === 'text' ? document.createTextNode(segment.text) : createDirectiveChipNode(segment);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      inserted = true;
+    }
+    if (inserted) setSelectionToRange(range);
+    syncFromEditor();
   };
   const refresh = () => {
     clearTimeout(convertTimer);
@@ -4225,7 +4236,11 @@ function createRichTextarea(textarea, opts = {}) {
       const raw = textarea.value;
       const pos = range ? range.end : raw.length;
       if (range && range.start === range.end && pos > 0 && raw[pos - 1] === '#') {
-        setRawAndCaret(raw.slice(0, pos - 1) + raw.slice(pos), pos - 1);
+        textarea.value = raw.slice(0, pos - 1) + raw.slice(pos);
+        editor.classList.toggle('is-empty', !textarea.value);
+        renderRichEditor(editor, textarea.value);
+        editor.focus({ preventScroll: true });
+        setRichSelectionByRawOffsets(editor, pos - 1);
         hashHandler();
         return;
       }
@@ -4242,17 +4257,7 @@ function createRichTextarea(textarea, opts = {}) {
     setRichSelectionByRawOffsets(editor, 0, 0);
   });
   editor.addEventListener('beforeinput', (e) => {
-    if (composing || e.isComposing) return;
-    if (e.inputType === 'deleteContentBackward') {
-      const selection = getRichSelectionOffsets(editor);
-      const raw = serializeRichEditor(editor);
-      if (selection && selection.start === selection.end && selection.end === raw.length && raw.endsWith('\n')) {
-        e.preventDefault();
-        setRawAndCaret(raw.slice(0, -1), raw.length - 1);
-        return;
-      }
-    }
-    if (!hashHandler) return;
+    if (composing || e.isComposing || !hashHandler) return;
     if (e.inputType === 'insertText' && e.data === '#') {
       e.preventDefault();
       hashHandler();
@@ -4408,54 +4413,24 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     'aria-label': '添加剧情函数',
   }, '＋');
   const addDirectiveAtCursor = () => {
-    const selection = rawArea._richEditor ? rawArea._richEditor.getSelectionOffsets() : null;
-    const start = selection ? selection.start : (rawArea.selectionStart ?? rawArea.value.length);
-    const end = selection ? selection.end : (rawArea.selectionEnd ?? start);
+    const beforeStart = rawArea._richEditor ? rawArea._richEditor.getSelectionOffsets() : null;
+    const start = beforeStart ? beforeStart.start : (rawArea.selectionStart ?? rawArea.value.length);
     const cancelRaw = rawArea.value;
-    let choosing = true;
-    const restoreCaret = () => {
-      if (!rawArea.isConnected) return;
-      focusRawEditor(rawArea);
-      if (rawArea._richEditor) rawArea._richEditor.setSelectionByRawOffsets(start, end);
-      else rawArea.setSelectionRange(start, end);
-    };
-    const typeGrid = el('div', { class: 'directive-type-grid' });
-    for (const option of commandOptions) {
-      typeGrid.append(el('button', {
-        class: 'btn',
-        type: 'button',
-        on: { click: () => {
-          choosing = false;
-          closeModal();
-          if (rawArea.value !== cancelRaw) {
-            toast('正文已变化，请重新选择函数插入位置。', 'err');
-            return;
-          }
-          restoreCaret();
-          const before = cancelRaw.slice(0, start);
-          const directive = `#(${directiveDefaultArgs(option.value).join(',')}) `;
-          const directiveOffset = start + (before && !/\s$/.test(before) ? 1 : 0);
-          insertAtCursor(rawArea, directive);
-          onChanged();
-          focusRawEditor(rawArea);
-          const editor = rawArea._richEditor && rawArea._richEditor.editor;
-          if (!editor) return;
-          const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
-          const newIndex = matches.findIndex(match => match.index === directiveOffset);
-          const chips = [...editor.querySelectorAll('.dir-chip')];
-          if (newIndex >= 0 && chips[newIndex]) {
-            openInlineDirective(newIndex, chips[newIndex], { cancelRaw, cancelCaret: start });
-          }
-        } },
-      }, option.label));
+    const before = rawArea.value.slice(0, start);
+    let insert = `#(${directiveDefaultArgs('stc').join(',')}) `;
+    if (before && !/\s$/.test(before)) insert = ' ' + insert;
+    const directiveOffset = before.length + insert.indexOf('#');
+    insertAtCursor(rawArea, insert);
+    onChanged();
+    focusRawEditor(rawArea);
+    const editor = rawArea._richEditor && rawArea._richEditor.editor;
+    if (!editor) return;
+    const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+    const newIndex = matches.findIndex(match => match.index === directiveOffset);
+    const chips = [...editor.querySelectorAll('.dir-chip')];
+    if (newIndex >= 0 && chips[newIndex]) {
+      openInlineDirective(newIndex, chips[newIndex], { focusType: true, cancelRaw, cancelCaret: start });
     }
-    const cancelBtn = el('button', { class: 'btn ghost', type: 'button', on: { click: closeModal } }, '取消');
-    openModal({
-      title: '选择函数类型',
-      body: typeGrid,
-      buttons: [cancelBtn],
-      onClose: () => { if (choosing) requestAnimationFrame(restoreCaret); },
-    });
   };
   addDirective.addEventListener('click', addDirectiveAtCursor);
   if (rawArea._richEditor && rawArea._richEditor.setHashHandler) {
@@ -4820,7 +4795,7 @@ function insertAtCursor(area, text) {
   }
   const before = area.value.slice(0, start);
   let insert = text;
-  if (before && !/\s$/.test(before) && !insert.startsWith(' ') && /^[#@]\(/.test(insert)) {
+  if (before && !before.endsWith(' ') && !insert.startsWith(' ') && /^[#@]\(/.test(insert)) {
     // 指令前留一个空格
     insert = ' ' + insert;
   }
