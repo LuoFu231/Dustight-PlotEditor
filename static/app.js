@@ -3967,7 +3967,6 @@ function createDirectiveChipNode(segment) {
 function serializeRichNode(node) {
   if (node.nodeType === 3) return (node.nodeValue || '').replace(/\u00a0/g, ' ');
   if (node.nodeType !== 1) return '';
-  if (node.dataset && node.dataset.richTrailingBreak !== undefined) return '';
   if (node.dataset && node.dataset.directiveRaw !== undefined) return node.dataset.directiveRaw;
   if (node.tagName === 'BR') return '\n';
   let out = '';
@@ -3979,14 +3978,30 @@ function serializeRichNode(node) {
 function serializeRichFragment(fragment) {
   const nodes = Array.from(fragment.childNodes);
   let out = '';
+  let lastWasBlock = false;
   nodes.forEach((node, index) => {
-    if (node.nodeType === 1 && node.dataset && node.dataset.richTrailingBreak !== undefined) return;
-    if (node.nodeType === 1 && node.tagName === 'BR') {
-      if (index === nodes.length - 1) return;
-      out += '\n';
+    if (node.nodeType === 1 && /^(DIV|P|LI)$/.test(node.tagName)) {
+      if ((lastWasBlock || out) && !out.endsWith('\n')) out += '\n';
+      const children = Array.from(node.childNodes);
+      const placeholderBreak = children.length === 1
+        && children[0].nodeType === 1
+        && children[0].tagName === 'BR';
+      if (!placeholderBreak) {
+        for (const child of children) out += serializeRichNode(child);
+      }
+      lastWasBlock = true;
       return;
     }
+    if (node.nodeType === 1 && node.tagName === 'BR') {
+      if (index === nodes.length - 1) return;
+      if (lastWasBlock && !out.endsWith('\n')) out += '\n';
+      out += '\n';
+      lastWasBlock = false;
+      return;
+    }
+    if (lastWasBlock && !out.endsWith('\n')) out += '\n';
     out += serializeRichNode(node);
+    lastWasBlock = false;
   });
   return out;
 }
@@ -4018,17 +4033,8 @@ function renderRichEditor(editor, raw) {
   for (const segment of parseDirectiveSegments(text)) {
     editor.append(segment.type === 'text' ? document.createTextNode(segment.text) : createDirectiveChipNode(segment));
   }
-  syncRichTrailingBreak(editor, text);
+  editor.classList.toggle('has-trailing-newline', text.endsWith('\n'));
   editor.classList.toggle('is-empty', !text);
-}
-
-function syncRichTrailingBreak(editor, raw) {
-  const placeholder = Array.from(editor.children).find(child => child.dataset.richTrailingBreak !== undefined);
-  if (!String(raw).endsWith('\n')) {
-    placeholder?.remove();
-  } else if (!placeholder) {
-    editor.append(el('br', { dataset: { richTrailingBreak: '1' } }));
-  }
 }
 
 function locateRichRawOffset(editor, target) {
@@ -4057,7 +4063,6 @@ function locateRichRawOffset(editor, target) {
       pos += len;
       return;
     }
-    if (node.dataset && node.dataset.richTrailingBreak !== undefined) return;
     if (node.tagName === 'BR') {
       pos += 1;
       return;
@@ -4177,45 +4182,31 @@ function createRichTextarea(textarea, opts = {}) {
     sel.addRange(range);
     lastRichSelection = { editor, range: range.cloneRange() };
   };
-  const getInsertRange = () => {
-    const current = rememberSelection();
-    if (current) return current.cloneRange();
-    if (lastRichSelection && lastRichSelection.editor === editor && editor.isConnected) {
-      const saved = lastRichSelection.range;
-      if (editor.contains(saved.startContainer) && editor.contains(saved.endContainer)) {
-        try { return saved.cloneRange(); } catch (e) { /* ignore */ }
-      }
-    }
-    const range = document.createRange();
-    range.selectNodeContents(editor);
-    range.collapse(false);
-    return range;
-  };
   const syncFromEditor = () => {
     if (composing) return;
     const raw = serializeRichEditor(editor);
+    editor.classList.toggle('has-trailing-newline', raw.endsWith('\n'));
     editor.classList.toggle('is-empty', !raw);
     if (textarea.value !== raw) {
       textarea.value = raw;
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
     }
-    syncRichTrailingBreak(editor, raw);
   };
-  const insertContent = (text) => {
-    if (!text) return;
-    const range = getInsertRange();
+  const setRawAndCaret = (raw, caret) => {
+    textarea.value = raw;
+    renderRichEditor(editor, raw);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
     editor.focus({ preventScroll: true });
-    range.deleteContents();
-    let inserted = false;
-    for (const segment of parseDirectiveSegments(text)) {
-      const node = segment.type === 'text' ? document.createTextNode(segment.text) : createDirectiveChipNode(segment);
-      range.insertNode(node);
-      range.setStartAfter(node);
-      range.collapse(true);
-      inserted = true;
-    }
-    if (inserted) setSelectionToRange(range);
-    syncFromEditor();
+    setRichSelectionByRawOffsets(editor, caret);
+  };
+  const insertContent = (text, selectionOverride = null) => {
+    if (!text) return;
+    const raw = serializeRichEditor(editor);
+    const selection = selectionOverride || getRichSelectionOffsets(editor);
+    const start = selection ? selection.start : raw.length;
+    const end = selection ? selection.end : start;
+    const nextRaw = raw.slice(0, start) + text + raw.slice(end);
+    setRawAndCaret(nextRaw, start + text.length);
   };
   const refresh = () => {
     clearTimeout(convertTimer);
@@ -4251,11 +4242,7 @@ function createRichTextarea(textarea, opts = {}) {
       const raw = textarea.value;
       const pos = range ? range.end : raw.length;
       if (range && range.start === range.end && pos > 0 && raw[pos - 1] === '#') {
-        textarea.value = raw.slice(0, pos - 1) + raw.slice(pos);
-        editor.classList.toggle('is-empty', !textarea.value);
-        renderRichEditor(editor, textarea.value);
-        editor.focus({ preventScroll: true });
-        setRichSelectionByRawOffsets(editor, pos - 1);
+        setRawAndCaret(raw.slice(0, pos - 1) + raw.slice(pos), pos - 1);
         hashHandler();
         return;
       }
@@ -4272,14 +4259,60 @@ function createRichTextarea(textarea, opts = {}) {
     setRichSelectionByRawOffsets(editor, 0, 0);
   });
   editor.addEventListener('beforeinput', (e) => {
-    if (composing || e.isComposing || !hashHandler) return;
+    if (composing || e.isComposing) return;
+    if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteContentForward') {
+      const selection = getRichSelectionOffsets(editor);
+      const raw = serializeRichEditor(editor);
+      if (selection && raw.endsWith('\n')) {
+        const collapsed = selection.start === selection.end;
+        const reachesTrailingNewline = collapsed
+          ? (e.inputType === 'deleteContentBackward'
+            ? selection.end === raw.length
+            : selection.end === raw.length - 1)
+          : selection.end === raw.length;
+        if (!reachesTrailingNewline) return;
+        e.preventDefault();
+        const start = collapsed ? raw.length - 1 : selection.start;
+        const end = raw.length;
+        setRawAndCaret(raw.slice(0, start) + raw.slice(end), start);
+        return;
+      }
+    }
+    if (!hashHandler) return;
     if (e.inputType === 'insertText' && e.data === '#') {
       e.preventDefault();
       hashHandler();
     }
   });
-  editor.addEventListener('input', () => {
+  editor.addEventListener('input', (e) => {
     if (composing) return;
+    if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
+      const previousRaw = textarea.value;
+      const currentRaw = serializeRichEditor(editor);
+      let prefix = 0;
+      while (prefix < previousRaw.length && prefix < currentRaw.length
+        && previousRaw[prefix] === currentRaw[prefix]) prefix++;
+      let suffix = 0;
+      while (suffix < previousRaw.length - prefix && suffix < currentRaw.length - prefix
+        && previousRaw[previousRaw.length - suffix - 1] === currentRaw[currentRaw.length - suffix - 1]) suffix++;
+      if (currentRaw !== previousRaw) {
+        const removedEnd = previousRaw.length - suffix;
+        const normalized = `${previousRaw.slice(0, prefix)}\n${previousRaw.slice(removedEnd)}`;
+        if (normalized === currentRaw) {
+          syncFromEditor();
+        } else {
+          setTimeout(() => {
+            if (!editor.isConnected) return;
+            if (serializeRichEditor(editor) !== currentRaw) {
+              syncFromEditor();
+              return;
+            }
+            setRawAndCaret(normalized, prefix + 1);
+          }, 0);
+        }
+        return;
+      }
+    }
     syncFromEditor();
     if (containsEditableDirectiveText(editor)) {
       clearTimeout(convertTimer);
@@ -4428,24 +4461,54 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
     'aria-label': '添加剧情函数',
   }, '＋');
   const addDirectiveAtCursor = () => {
-    const beforeStart = rawArea._richEditor ? rawArea._richEditor.getSelectionOffsets() : null;
-    const start = beforeStart ? beforeStart.start : (rawArea.selectionStart ?? rawArea.value.length);
+    const selection = rawArea._richEditor ? rawArea._richEditor.getSelectionOffsets() : null;
+    const start = selection ? selection.start : (rawArea.selectionStart ?? rawArea.value.length);
+    const end = selection ? selection.end : (rawArea.selectionEnd ?? start);
     const cancelRaw = rawArea.value;
-    const before = rawArea.value.slice(0, start);
-    let insert = `#(${directiveDefaultArgs('stc').join(',')}) `;
-    if (before && !/\s$/.test(before)) insert = ' ' + insert;
-    const directiveOffset = before.length + insert.indexOf('#');
-    insertAtCursor(rawArea, insert);
-    onChanged();
-    focusRawEditor(rawArea);
-    const editor = rawArea._richEditor && rawArea._richEditor.editor;
-    if (!editor) return;
-    const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
-    const newIndex = matches.findIndex(match => match.index === directiveOffset);
-    const chips = [...editor.querySelectorAll('.dir-chip')];
-    if (newIndex >= 0 && chips[newIndex]) {
-      openInlineDirective(newIndex, chips[newIndex], { focusType: true, cancelRaw, cancelCaret: start });
+    let choosing = true;
+    const restoreCaret = () => {
+      if (!rawArea.isConnected) return;
+      focusRawEditor(rawArea);
+      if (rawArea._richEditor) rawArea._richEditor.setSelectionByRawOffsets(start, end);
+      else rawArea.setSelectionRange(start, end);
+    };
+    const typeGrid = el('div', { class: 'directive-type-grid' });
+    for (const option of commandOptions) {
+      typeGrid.append(el('button', {
+        class: 'btn',
+        type: 'button',
+        on: { click: () => {
+          choosing = false;
+          closeModal();
+          if (rawArea.value !== cancelRaw) {
+            toast('正文已变化，请重新选择函数插入位置。', 'err');
+            return;
+          }
+          restoreCaret();
+          const before = cancelRaw.slice(0, start);
+          const directive = `#(${directiveDefaultArgs(option.value).join(',')}) `;
+          const directiveOffset = start + (before && !/\s$/.test(before) ? 1 : 0);
+          insertAtCursor(rawArea, directive);
+          onChanged();
+          focusRawEditor(rawArea);
+          const editor = rawArea._richEditor && rawArea._richEditor.editor;
+          if (!editor) return;
+          const matches = [...rawArea.value.matchAll(/([#@])\(([^)]*)\)/g)];
+          const newIndex = matches.findIndex(match => match.index === directiveOffset);
+          const chips = [...editor.querySelectorAll('.dir-chip')];
+          if (newIndex >= 0 && chips[newIndex]) {
+            openInlineDirective(newIndex, chips[newIndex], { cancelRaw, cancelCaret: start });
+          }
+        } },
+      }, option.label));
     }
+    const cancelBtn = el('button', { class: 'btn ghost', type: 'button', on: { click: closeModal } }, '取消');
+    openModal({
+      title: '选择函数类型',
+      body: typeGrid,
+      buttons: [cancelBtn],
+      onClose: () => { if (choosing) requestAnimationFrame(restoreCaret); },
+    });
   };
   addDirective.addEventListener('click', addDirectiveAtCursor);
   if (rawArea._richEditor && rawArea._richEditor.setHashHandler) {
@@ -4810,7 +4873,7 @@ function insertAtCursor(area, text) {
   }
   const before = area.value.slice(0, start);
   let insert = text;
-  if (before && !before.endsWith(' ') && !insert.startsWith(' ') && /^[#@]\(/.test(insert)) {
+  if (before && !/\s$/.test(before) && !insert.startsWith(' ') && /^[#@]\(/.test(insert)) {
     // 指令前留一个空格
     insert = ' ' + insert;
   }
