@@ -3903,6 +3903,7 @@ function directiveChipModel(raw, prefix, argsText) {
       if (kind === '2') label = `对战${Number(parts[2] || 0) + 1}`;
       else if (kind === '4') label = (parts[2] || 'b') === 'g' ? '女寝' : '男寝';
       else if (kind === '6') label = '小卖部';
+      else if (kind === '7') label = '食堂点菜';
       return { tone: 'sgm', icon: '▶', label, title: `小游戏：${label}` };
     }
     case 'doc': {
@@ -4722,6 +4723,7 @@ function buildDirectiveBar(rawArea, onChanged, nodeParam) {
           { value: '1', label: '小游戏 1' }, { value: '2', label: '卡牌对战' },
           { value: '3', label: '小游戏 3' }, { value: '4', label: '寝室小游戏' },
           { value: '5', label: '小游戏 5' }, { value: '6', label: '小卖部' },
+          { value: '7', label: '食堂点菜' },
         ], arg(parts, 1, '1'));
         kind.dataset.dirFocus = 'kind';
         const detail = opts(arg(parts, 1) === '2'
@@ -5806,10 +5808,10 @@ function directiveErrors(raw) {
         out.push({ severity: 'warning', message: `指令 ${full} 不需要参数` });
     } else if (name === 'sgm') {
       const kind = args[0];
-      const ok = (kind === '1' || kind === '3' || kind === '5' || kind === '6') && args.length === 1 ||
+      const ok = (kind === '1' || kind === '3' || kind === '5' || kind === '6' || kind === '7') && args.length === 1 ||
         (kind === '2' && args.length === 2 && /^[0-6]$/.test(args[1])) ||
         (kind === '4' && args.length === 2 && ['b', 'g'].includes(args[1]));
-      if (!ok) out.push({ severity: 'warning', message: `指令 ${full} 参数不合法（支持 1 / 2,0..6 / 3 / 4,b|g / 5 / 6）` });
+      if (!ok) out.push({ severity: 'warning', message: `指令 ${full} 参数不合法（支持 1 / 2,0..6 / 3 / 4,b|g / 5 / 6 / 7）` });
     } else if (name === 'doc') {
       if (args.length !== 1 || !['b', 'e'].includes(args[0]))
         out.push({ severity: 'warning', message: `指令 ${full} 需要 b 或 e（#(doc,b) / #(doc,e)）` });
