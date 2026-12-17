@@ -3967,6 +3967,7 @@ function createDirectiveChipNode(segment) {
 function serializeRichNode(node) {
   if (node.nodeType === 3) return (node.nodeValue || '').replace(/\u00a0/g, ' ');
   if (node.nodeType !== 1) return '';
+  if (node.dataset && node.dataset.richTrailingBreak !== undefined) return '';
   if (node.dataset && node.dataset.directiveRaw !== undefined) return node.dataset.directiveRaw;
   if (node.tagName === 'BR') return '\n';
   let out = '';
@@ -3979,6 +3980,7 @@ function serializeRichFragment(fragment) {
   const nodes = Array.from(fragment.childNodes);
   let out = '';
   nodes.forEach((node, index) => {
+    if (node.nodeType === 1 && node.dataset && node.dataset.richTrailingBreak !== undefined) return;
     if (node.nodeType === 1 && node.tagName === 'BR') {
       if (index === nodes.length - 1) return;
       out += '\n';
@@ -4016,7 +4018,17 @@ function renderRichEditor(editor, raw) {
   for (const segment of parseDirectiveSegments(text)) {
     editor.append(segment.type === 'text' ? document.createTextNode(segment.text) : createDirectiveChipNode(segment));
   }
+  syncRichTrailingBreak(editor, text);
   editor.classList.toggle('is-empty', !text);
+}
+
+function syncRichTrailingBreak(editor, raw) {
+  const placeholder = Array.from(editor.children).find(child => child.dataset.richTrailingBreak !== undefined);
+  if (!String(raw).endsWith('\n')) {
+    placeholder?.remove();
+  } else if (!placeholder) {
+    editor.append(el('br', { dataset: { richTrailingBreak: '1' } }));
+  }
 }
 
 function locateRichRawOffset(editor, target) {
@@ -4045,6 +4057,7 @@ function locateRichRawOffset(editor, target) {
       pos += len;
       return;
     }
+    if (node.dataset && node.dataset.richTrailingBreak !== undefined) return;
     if (node.tagName === 'BR') {
       pos += 1;
       return;
@@ -4182,9 +4195,11 @@ function createRichTextarea(textarea, opts = {}) {
     if (composing) return;
     const raw = serializeRichEditor(editor);
     editor.classList.toggle('is-empty', !raw);
-    if (textarea.value === raw) return;
-    textarea.value = raw;
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    if (textarea.value !== raw) {
+      textarea.value = raw;
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    syncRichTrailingBreak(editor, raw);
   };
   const insertContent = (text) => {
     if (!text) return;
